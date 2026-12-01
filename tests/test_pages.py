@@ -33,7 +33,7 @@ def setUpModule():
     import yaml
     f = INST / "orch.yaml"
     data = yaml.safe_load(f.read_text())
-    data["watchdog"].update({"enabled": True, "telegram_chat_id": "42", 
+    data["watchdog"].update({"enabled": True, "telegram_chat_id": "42", "hermes_push_fallback": False,
                              "quiet_hours": {"from": "22:00", "to": "07:00"}})
     f.write_text(yaml.safe_dump(data, sort_keys=False))
     (INST / "control").mkdir(exist_ok=True)
@@ -230,7 +230,7 @@ class Answers(unittest.TestCase):
 
 
 class InboxAnswers(unittest.TestCase):
-    """watchdog.inbox_answers (F5, (cadence)): `inbox <k> <LETTER> [note]`, or the letter as a reply
+    """watchdog.inbox_answers (F5, STEWARD_CADENCE_PROPOSAL): `inbox <k> <LETTER> [note]`, or the letter as a reply
     to a stall page, becomes control/INBOX_ANSWER_<k>.json (bot); the engine closes the item with the answer (the
     Steward's wake_on_answer then picks it up). watchdog.quiet_bypass lets named page classes through quiet hours."""
 

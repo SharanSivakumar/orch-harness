@@ -35,7 +35,7 @@ INST = WS / "ORCH"
 # binary on PATH is shadowed by a stub that exits at once.
 STUBS = SBX / "stubs"
 STUBS.mkdir(parents=True)
-for b in ("claude", "opencode", "codex", "gemini"):
+for b in ("claude", "opencode", "agy", "codex", "hermes", "gemini"):  # hermes: stubbed though no adapter launches it
     (STUBS / b).write_text("#!/bin/sh\necho \"test stub: $0 refused\"; exit 97\n")
     (STUBS / b).chmod(0o755)
 ENV = dict(os.environ, ORCH_INSTANCE=str(INST), ORCH_ALLOW_DIRTY="1",
@@ -129,8 +129,8 @@ class V2(unittest.TestCase):
     def setUpClass(cls):
         tmux_isolation.assert_isolated()
         WS.mkdir(parents=True)
-        (WS / "DECISIONS.md").write_text("# decisions\n\n### DEC-1 — a ruling — RULED\nbody one\n\n"
-                                         "### DEC-2 — a proposal (PROPOSED)\nquotes RULED but is not signed\n")
+        (WS / "DECISIONS.md").write_text("# decisions\n\n### GD-1 — a ruling — RULED\nbody one\n\n"
+                                         "### GD-2 — a proposal (PROPOSED)\nquotes RULED but is not signed\n")
         git("init", "-q")
         git("config", "user.email", "t@t")
         git("config", "user.name", "t")
@@ -277,9 +277,9 @@ class V2(unittest.TestCase):
         p = orch("done", "m1", "did it")
         self.assertEqual(p.returncode, 3, p.stdout)
         self.assertIn("stop line", p.stdout)
-        (d / "PROGRESS.md").write_text("done by hand\nSIGNED_RULING DEC-2\n")
+        (d / "PROGRESS.md").write_text("done by hand\nSIGNED_RULING GD-2\n")
         self.assertEqual(orch("done", "m1", "did it").returncode, 3, "a PROPOSED entry is not a signature")
-        (d / "PROGRESS.md").write_text("done by hand\nSIGNED_RULING DEC-1\n")
+        (d / "PROGRESS.md").write_text("done by hand\nSIGNED_RULING GD-1\n")
         p = orch("done", "m1", "<one-line summary>")
         self.assertEqual(p.returncode, 3, "a placeholder summary is refused")
         p = orch("done", "m1", "did it by hand")
@@ -371,11 +371,11 @@ class V2(unittest.TestCase):
     def test_15_preflight(self):
         d = WS / "PHASE_P" / "p1"
         d.mkdir(parents=True, exist_ok=True)
-        (d / "PLAN.md").write_text("# PLAN p1\n\nRulings: DEC-1, DEC-99\n\n## Verification\n```bash\ntrue\n```\n")
+        (d / "PLAN.md").write_text("# PLAN p1\n\nRulings: GD-1, GD-99\n\n## Verification\n```bash\ntrue\n```\n")
         (INST / "queue_P.tsv").write_text("p1\t-\t0\tmock\tPHASE_P/p1/PLAN.md\tres=nope\n")
         p = orch("preflight", "p1", "--run")
         self.assertEqual(p.returncode, 1)
-        for want in ("no Acceptance section", "DEC-99", "res=nope", "PASSES BEFORE THE ROW RAN"):
+        for want in ("no Acceptance section", "GD-99", "res=nope", "PASSES BEFORE THE ROW RAN"):
             self.assertIn(want, p.stdout)
         (INST / "queue_P.tsv").unlink()
 
@@ -410,8 +410,8 @@ class V2(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Per executor", p.stdout)
         p = orch("gd", "next", "--reserve", "a test ruling")
-        self.assertIn("DEC-3", p.stdout, p.stdout + p.stderr)
-        p = orch("gd", "show", "DEC-1")
+        self.assertIn("GD-3", p.stdout, p.stdout + p.stderr)
+        p = orch("gd", "show", "GD-1")
         self.assertIn("body one", p.stdout)
 
     def test_19_hot_reload_and_capacity(self):

@@ -172,7 +172,7 @@ def start(rig: Rig, lanes: List[str]) -> None:
         print("note: control/PAUSE is set — nothing new dispatches until `orch resume` / `orch night`.")
     if rig.ctl("STOP").exists():
         print("note: control/STOP is set — nothing dispatches until `orch unstop`.")
-    print(f"Watch live:  tmux attach -t {rig.session}     Status: orch status")
+    print(f"Watch live:  {tmuxio.cli()} attach -t {rig.session}     Status: orch status")
 
 
 # -- row commands --------------------------------------------------------------------
@@ -198,7 +198,7 @@ def assign(rig: Rig, rid: str, x: str, by: str = "operator") -> None:
         die(f"REFUSED: {rid} is accepted — 'orch reset {rid}' first to re-run under a new executor")
     if live_ours(rig, rid):
         die(f"REFUSED: {rid} has a LIVE session. A running session is never yanked.\n"
-            f"To retier now: tmux kill-window -t {rig.session}:{rid} && orch reset {rid} && orch assign {rid} {x}")
+            f"To retier now: {tmuxio.cli()} kill-window -t {rig.session}:{rid} && orch reset {rid} && orch assign {rid} {x}")
     if x == "default":
         rig.ctl(f"EXECUTOR_{rid}").unlink(missing_ok=True)
         print(f"{rid} -> queue default ({r.queue_exec})")
@@ -400,7 +400,9 @@ def reset(rig: Rig, rid: str, by: str = "operator") -> None:
                 os.replace(f, f.with_name(f.name + f".reset-{stamp}"))
         for name, w in wins.items():   # sub-sessions of the old attempt stop working it
             if name.startswith(pre) and w["alive"]:
-                tmuxio.kill(rig.session, w["wid"])
+                tmuxio.kill(rig.session, w["wid"], state=rig.cfg.state)
+    # a listed executor's own row session ends too (recorded pids, then the window); unlisted rows are untouched
+    tmuxio.kill_if_listed(rig.session, rid, state=rig.cfg.state)
     d = st.dispatch(rid)
     if d.get("open"):
         d.update(open=False, end="reset", ended_epoch=int(time.time()))
@@ -491,8 +493,10 @@ def engine_cmd(rig: Rig, sub: str) -> None:
     if sub == "status":
         hb = rig.cfg.state / "engine.heartbeat"
         age = int(time.time() - hb.stat().st_mtime) if hb.exists() else -1
-        print(f"engine {'RUNNING' if engine_running(rig) else 'NOT running'}; last heartbeat "
-              f"{age}s ago" if age >= 0 else "no heartbeat yet")
+        # the state is printed with or without a heartbeat (the conditional once swallowed the whole line, so a
+        # just-started engine read as down: rig_start step 3 FAIL on every cold start)
+        print(f"engine {'RUNNING' if engine_running(rig) else 'NOT running'}; "
+              + (f"last heartbeat {age}s ago" if age >= 0 else "no heartbeat yet"))
     elif sub == "stop":
         rig.ctl("ENGINE_STOP").write_text("")
         import service
@@ -648,6 +652,18 @@ def main(argv: List[str]) -> int:
             die(f"REFUSED: {how}")
         print(f"re-arm requested ({how}); the engine handles it on its next tick — "
               f"see the lane log for REARM or REARM REFUSED")
+    elif cmd == "handover":
+        import handover
+        usage = 'orch handover <id> "reason"'
+        rid = one(0, usage)
+        reason = " ".join(args[1:]).strip()
+        if not reason:
+            die(f"usage: {usage} — give a reason")
+        ok, how = handover.request(rig, caller(), rid, reason)
+        if not ok:
+            die(f"REFUSED: {how}")
+        print(f"hand-over requested ({how}); the engine closes this session on its next tick and dispatches a "
+              f"fresh one (attempt {rig.st.attempt(rid) + 1}). Write and commit your state file now.")
     elif cmd == "prompt":
         prompt(rig, [a for a in args if not a.startswith("--")], "--all-pending" in args)
     elif cmd == "lease":

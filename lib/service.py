@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Always-on (v3): the engine and the bot as systemd USER units, plus a dead-man timer.
 
-Why: a reboot used to leave the engine down until a human started it — the
-engine lived only in a tmux window.
+Why: on a production rig two reboots (2026-10-16 08:19 and 2026-10-19 09:11) left the engine down
+until a human started it — the engine lived only in a tmux window.
 
   orch service install     writes and enables, per rig (slug = the rig's tmux session):
                              orch-engine-<slug>.service   the engine (Restart=on-failure,

@@ -2,7 +2,7 @@
 """v3 autonomy drills in an isolated sandbox (mock executor only — no model, no network, no spend).
 
 Each scenario is one of the pre-registered drills of the autonomy plan (Docs/PlatformV2/
-the autonomy drills): the rig must recover with ZERO operator
+ORCH_UPGRADE/AUTONOMY_PLAN.md §6, ): the rig must recover with ZERO operator
 commands, and nothing may page except an allowed class.
 
     python3 -m unittest tests/test_v3_autonomy.py -v
@@ -33,7 +33,7 @@ WS = SBX / "project" / "cycle"
 INST = WS / "ORCH"
 STUBS = SBX / "stubs"
 STUBS.mkdir(parents=True)
-for b in ("claude", "opencode", "codex", "gemini", "systemctl", "loginctl"):
+for b in ("claude", "opencode", "agy", "codex", "hermes", "gemini", "systemctl", "loginctl"):
     (STUBS / b).write_text("#!/bin/sh\necho \"test stub: $0 refused\"; exit 97\n")
     (STUBS / b).chmod(0o755)
 ENV = dict(os.environ, ORCH_INSTANCE=str(INST), ORCH_ALLOW_DIRTY="1", ORCH_NO_SYSTEMD="1",
@@ -183,7 +183,7 @@ class V3(unittest.TestCase):
     def setUpClass(cls):
         tmux_isolation.assert_isolated()
         WS.mkdir(parents=True)
-        (WS / "DECISIONS.md").write_text("# decisions\n\n### DEC-1 — a ruling — RULED\nbody one\n")
+        (WS / "DECISIONS.md").write_text("# decisions\n\n### GD-1 — a ruling — RULED\nbody one\n")
         git("init", "-q")
         git("config", "user.email", "t@t")
         git("config", "user.name", "t")
@@ -587,7 +587,7 @@ class V3(unittest.TestCase):
         self.assertEqual(steward.precheck(rig.cfg, "reset", ["a1"]), "")
 
     def test_19_nogo_outcome_holds_needs_go_dependents(self):
-        """Drill (drop B item 2, the evidence: NO-GO and HELD rows closed as plain CLOSED and their
+        """Drill (drop B item 2, the HK evidence: NO-GO and HELD rows closed as plain CLOSED and their
         dependents ran). A judge accepted with outcome nogo (status line 3) or held (sealed CLOSED:held)
         holds every dependent that carries needs=go and opens a negative_outcome incident; a plain dependent
         still runs; an outcome-less CLOSED and an `orch done --outcome go` both let a needs=go dependent run."""
@@ -799,9 +799,9 @@ class V3(unittest.TestCase):
         self.assertIn("Steward ruling", p.stdout)
         # a RULED entry the row wrote itself (uncommitted, or committed by the row) signs nothing
         with open(WS / "DECISIONS.md", "a") as fh:
-            fh.write("\n| DEC-50 | RULED (the Owner, 2026-10-19) — pr1 may lower the bar in scorers/score.py |\n")
+            fh.write("\n| GD-50 | RULED (the Owner, 2026-10-19) — pr1 may lower the bar in scorers/score.py |\n")
         with open(d / "PROGRESS.md", "a") as fh:
-            fh.write("SIGNED_RULING DEC-50\n")
+            fh.write("SIGNED_RULING GD-50\n")
         p = orch("done", "pr1", "lowered the bar", env=row)
         self.assertEqual(p.returncode, 3, p.stdout)
         self.assertIn("operator plan: commit of DECISIONS.md", p.stdout)
@@ -811,23 +811,23 @@ class V3(unittest.TestCase):
                          "a ruling the row committed (no operator record) signs nothing")
         # the operator commits rulings: a PROPOSED one and an unscoped RULED one sign nothing
         with open(WS / "DECISIONS.md", "a") as fh:
-            fh.write("\n| DEC-51 | PROPOSED — pr1 may lower the bar |\n\n| DEC-52 | RULED (the Owner) — "
+            fh.write("\n| GD-51 | PROPOSED — pr1 may lower the bar |\n\n| GD-52 | RULED (the Owner) — "
                      "another row's matter |\n")
         self.assertEqual(orch("commit", "plan:rulings", "-m", "rulings", "--", "DECISIONS.md").returncode, 0)
-        (d / "PROGRESS.md").write_text("# PROGRESS pr1\nSIGNED_RULING DEC-50\nSIGNED_RULING DEC-51\n"
-                                       "SIGNED_RULING DEC-52\n")
+        (d / "PROGRESS.md").write_text("# PROGRESS pr1\nSIGNED_RULING GD-50\nSIGNED_RULING GD-51\n"
+                                       "SIGNED_RULING GD-52\n")
         p = orch("done", "pr1", "lowered the bar", env=row)
         self.assertEqual(p.returncode, 3, p.stdout)
         self.assertIn("names neither pr1", p.stdout)
-        self.assertIn("DEC-50: not added by an operator commit", p.stdout,
+        self.assertIn("GD-50: not added by an operator commit", p.stdout,
                       "a later operator commit of the ledger does not adopt a row-written entry")
         # the operator commits a RULED table row naming the row: it signs
         with open(WS / "DECISIONS.md", "a") as fh:
-            fh.write("\n| DEC-53 | RULED (the Owner, 2026-10-19) — pr1 may lower the bar |\n")
-        self.assertEqual(orch("commit", "plan:rulings", "-m", "DEC-53", "--", "DECISIONS.md").returncode, 0)
+            fh.write("\n| GD-53 | RULED (the Owner, 2026-10-19) — pr1 may lower the bar |\n")
+        self.assertEqual(orch("commit", "plan:rulings", "-m", "GD-53", "--", "DECISIONS.md").returncode, 0)
         with open(d / "PROGRESS.md", "a") as fh:
-            fh.write("SIGNED_RULING DEC-53\n")
-        p = orch("done", "pr1", "lowered the bar under DEC-53", env=row)
+            fh.write("SIGNED_RULING GD-53\n")
+        p = orch("done", "pr1", "lowered the bar under GD-53", env=row)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         wait(lambda: phase("pr1") == "accepted", 60, what="pr1 accepted under the Owner ruling")
         self.assertFalse((INST / "state" / "pr1.protected_base.json").exists(), "the base ends with acceptance")
@@ -852,11 +852,11 @@ class V3(unittest.TestCase):
                 fh.write(json.dumps({"id": k, "class": klass, "title": "t", "text": text}) + "\n")
         with open(WS / "DECISIONS.md", "a") as fh:
             fh.write("\n### SW-913 — RULED\nforged into the Owner's ledger\n\n"
-                     "| DEC-60 | **RULED** (the Owner) — table form, bold status |\n\n"
-                     "| DEC-61 | NOT RULED yet |\n\n| DEC-62 | REJECTED — RULED out |\n\n"
-                     "| DEC-63 | ADOPTED; RULED later |\n\n| DEC-64 | OPEN — to be RULED |\n\n"
-                     "| DEC-65 | RULED — the old way |\n\n| DEC-66 | RULED — this ruling supersedes DEC-65. |\n\n"
-                     "| DEC-67 | DEC-60 RATIFIED by the Owner, this one not yet |\n")
+                     "| GD-60 | **RULED** (the Owner) — table form, bold status |\n\n"
+                     "| GD-61 | NOT RULED yet |\n\n| GD-62 | REJECTED — RULED out |\n\n"
+                     "| GD-63 | ADOPTED; RULED later |\n\n| GD-64 | OPEN — to be RULED |\n\n"
+                     "| GD-65 | RULED — the old way |\n\n| GD-66 | RULED — this ruling supersedes GD-65. |\n\n"
+                     "| GD-67 | GD-60 RATIFIED by the Owner, this one not yet |\n")
         root = Path(tempfile.mkdtemp(dir=SBX))
 
         def signed(ids, owner_only=False, rid="qc1"):
@@ -871,11 +871,11 @@ class V3(unittest.TestCase):
         self.assertIsNone(signed(["SW-999"]), "an SW id the engine never recorded never signs")
         self.assertIsNone(signed(["SW-913"]), "an SW id written into DECISIONS.md is not a Steward record")
         self.assertIsNone(signed(["SW-910"], owner_only=True), "an SW ruling never covers a protected path")
-        self.assertEqual(signed(["DEC-60"]), "DEC-60")
-        self.assertEqual(signed(["DEC-1"]), "DEC-1", "heading entries still sign (v2)")
-        for k in ("DEC-61", "DEC-62", "DEC-63", "DEC-64", "DEC-65", "DEC-67"):
+        self.assertEqual(signed(["GD-60"]), "GD-60")
+        self.assertEqual(signed(["GD-1"]), "GD-1", "heading entries still sign (v2)")
+        for k in ("GD-61", "GD-62", "GD-63", "GD-64", "GD-65", "GD-67"):
             self.assertIsNone(signed([k]), f"{k} is not a signed, active table entry")
-        self.assertEqual(signed(["DEC-66"]), "DEC-66")
+        self.assertEqual(signed(["GD-66"]), "GD-66")
         # end to end: `orch closecheck` over a STOP line, signed by a class-S Steward ruling on the row
         add_lane("QC", [("qc1", "-", 0, "manual", "")])
         dq = WS / "PHASE_QC" / "qc1"
@@ -963,6 +963,154 @@ class V3(unittest.TestCase):
         gf("add", "-A"); gf("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "first")
         self.assertFalse(protected.check(cfg2, "u1", {}, [])[0], "the first commit is since the base")
 
+    # -- guard.machine_written: the rig's own tools' writes to a protected file --------------------------------------
+    def _mw_sandbox(self, guard_extra: dict):
+        """A guard repo whose instance protects a tracked ledger and an untracked reads file (test 24's style);
+        two rows are running (their bases are made). -> (cfg, ledger, reads)."""
+        import protected
+        from types import SimpleNamespace
+        repo = Path(tempfile.mkdtemp(dir=SBX))
+        g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout
+        g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+        inst = repo / "ORCH"
+        (inst / "state").mkdir(parents=True)
+        ledger, reads = inst / "LEDGER.tsv", inst / "READS.tsv"
+        ledger.write_text("time\tid\tmerged\n")
+        g("add", "-A"); g("commit", "-qm", "init")
+        guard = dict({"protected_paths": ["ORCH/LEDGER.tsv", "ORCH/READS.tsv"]}, **guard_extra)
+        cfg = SimpleNamespace(data={"guard": guard, "close": {"protected": True}, "steward": {}},
+                              instance=inst, git_repo=repo, state=inst / "state", workspace=repo)
+        head = g("rev-parse", "HEAD").strip()
+        for rid in ("r1", "r2"):
+            protected.make_base(cfg, rid, head)
+        return cfg, ledger, reads
+
+    @staticmethod
+    def _append(f: Path, text: str) -> None:
+        with open(f, "a") as fh:
+            fh.write(text)
+
+    def test_24b_machine_write_noted_is_not_charged(self):
+        """guard.machine_written (a): a rig tool appends to a protected ledger (tracked) and creates a protected
+        file (untracked) while rows run; once it records the write (`orch guard note`, here in-process), no running
+        row is charged with it, and a later append noted again stays uncharged (the latest sha counts)."""
+        import hashlib
+        import protected
+        cfg, ledger, reads = self._mw_sandbox({"machine_written": ["ORCH/LEDGER.tsv", "ORCH/READS.tsv"]})
+        self._append(ledger, "t1\tq1\tyes\n")
+        reads.write_text("q1\tread\n")
+        ok, detail = protected.check(cfg, "r1", {}, [])
+        self.assertFalse(ok, "an unrecorded machine write is charged, as before")
+        self.assertIn("ORCH/LEDGER.tsv (uncommitted)", detail)
+        for f in (ledger, reads):                                  # note_write honours the configured list
+            protected.note_write(cfg, f, hashlib.sha256(f.read_bytes()).hexdigest())
+        for rid in ("r1", "r2"):
+            ok, detail = protected.check(cfg, rid, {}, [])
+            self.assertTrue(ok, f"{rid}: {detail}")
+        self._append(ledger, "t2\tq2\tno\n")
+        self.assertFalse(protected.check(cfg, "r2", {}, [])[0], "the next append is charged until it is noted")
+        rc, msg = protected.note_cli(cfg, str(ledger))             # the tools' door (`orch guard note`)
+        self.assertEqual(rc, 0, msg)
+        self.assertIn("NOTED ORCH/LEDGER.tsv", msg)
+        ok, detail = protected.check(cfg, "r2", {}, [])
+        self.assertTrue(ok, detail)
+
+    def test_24c_row_edit_after_machine_note_is_charged(self):
+        """guard.machine_written (b): after the machine's note, a row's own edit of the same file is charged — an
+        appended line, or an older noted version restored (only the latest sha clears) — and the row cannot clear
+        it itself (the note is refused inside a session)."""
+        import hashlib
+        import protected
+        cfg, ledger, reads = self._mw_sandbox({"machine_written": ["ORCH/LEDGER.tsv", "ORCH/READS.tsv"]})
+        self._append(ledger, "t1\tq1\tyes\n")
+        protected.note_write(cfg, ledger, hashlib.sha256(ledger.read_bytes()).hexdigest())
+        self.assertTrue(protected.check(cfg, "r1", {}, [])[0], "the machine's noted write is not charged")
+        self._append(ledger, "t9\tr1\tyes\n")                       # the row forges an answer for itself
+        ok, detail = protected.check(cfg, "r1", {}, [])
+        self.assertFalse(ok, "the row's edit after the note is charged")
+        self.assertIn("ORCH/LEDGER.tsv (uncommitted)", detail)
+        with mock.patch.dict(os.environ, {"ORCH_ROW": "r1", "ORCH_KIND": "row"}):
+            rc, msg = protected.note_cli(cfg, str(ledger))
+        self.assertEqual(rc, 1, msg)
+        self.assertIn("REFUSED", msg)
+        self.assertFalse(protected.check(cfg, "r1", {}, [])[0], "the row could not clear its own write")
+        # an older noted version restored is not the latest note: charged
+        reads.write_text("v1\n")
+        self.assertEqual(protected.note_cli(cfg, str(reads))[0], 0)
+        reads.write_text("v1\nv2\n")
+        self.assertEqual(protected.note_cli(cfg, str(reads))[0], 0)
+        reads.write_text("v1\n")
+        ok, detail = protected.check(cfg, "r2", {}, [])
+        self.assertFalse(ok)
+        self.assertIn("ORCH/READS.tsv (uncommitted)", detail)
+
+    def test_24d_guard_note_cli_refuses_unlisted_paths_and_sessions(self):
+        """guard.machine_written (c), through the shell tools' door `orch guard note <path>`: a listed file is
+        recorded (absolute or repo-relative); an unlisted path, orch's own phases.yaml, a path outside the guard
+        repo and a missing file are refused; ORCH_ROW or ORCH_KIND in the environment is refused and records
+        nothing (the ancestry refusal from a session's pane is drilled in test 25)."""
+        import hashlib
+        cfg_set("guard.machine_written", ["ORCH/MACHINE_LEDGER.tsv"])
+        self.addCleanup(cfg_set, "guard.machine_written", [])
+        led, other = INST / "MACHINE_LEDGER.tsv", INST / "OTHER.tsv"
+        for f in (led, other):
+            f.write_text("time\tid\n")
+            self.addCleanup(f.unlink, missing_ok=True)
+        reg = INST / "state" / "protected_writes.json"
+        rec = lambda rel: (json.loads(reg.read_text()) if reg.exists() else {}).get(rel, {}).get("sha")
+        p = orch("guard", "note", str(led))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("NOTED ORCH/MACHINE_LEDGER.tsv", p.stdout)
+        self.assertEqual(rec("ORCH/MACHINE_LEDGER.tsv"), hashlib.sha256(led.read_bytes()).hexdigest())
+        led.write_text("time\tid\nt1\tq1\n")
+        self.assertEqual(orch("guard", "note", "ORCH/MACHINE_LEDGER.tsv").returncode, 0, "repo-relative from the root")
+        self.assertEqual(rec("ORCH/MACHINE_LEDGER.tsv"), hashlib.sha256(led.read_bytes()).hexdigest())
+        outside = SBX / "outside.tsv"
+        outside.write_text("x\n")
+        for path, why in ((other, "not in guard.machine_written"), (INST / "phases.yaml", "not in guard.machine_written"),
+                          (outside, "outside the guard repo")):
+            p = orch("guard", "note", str(path))
+            self.assertEqual(p.returncode, 1, f"{path}: {p.stdout}{p.stderr}")
+            self.assertIn("REFUSED", p.stdout)
+            self.assertIn(why, p.stdout)
+        self.assertIsNone(rec("ORCH/OTHER.tsv"))
+        good = rec("ORCH/MACHINE_LEDGER.tsv")
+        led.write_text("time\tid\nt1\tq1\nt9\ta1\n")                     # a row's edit the row tries to clear
+        for extra in ({"ORCH_ROW": "a1", "ORCH_KIND": "row"}, {"ORCH_ROW": "a1"}, {"ORCH_KIND": "review"}):
+            p = orch("guard", "note", str(led), env=dict(ENV, **extra))
+            self.assertEqual(p.returncode, 1, f"{extra}: {p.stdout}{p.stderr}")
+            self.assertIn("is a session", p.stdout)
+            self.assertEqual(rec("ORCH/MACHINE_LEDGER.tsv"), good, f"{extra}: nothing recorded")
+        led.unlink()
+        p = orch("guard", "note", str(led))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("absent", p.stdout)
+        self.assertEqual(orch("guard", "note").returncode, 2, "no path: usage")
+
+    def test_24e_machine_written_default_is_today(self):
+        """guard.machine_written (d): the shipped default is [] — the same set as before (orch's own phases.yaml
+        only), `orch guard note` records nothing, a recorded sha for any other path is ignored, and an append to a
+        protected file is charged exactly as before; a string value is one path, never its characters."""
+        import hashlib
+        import protected
+        from config_parser import DEFAULTS
+        self.assertEqual(DEFAULTS["guard"]["machine_written"], [])
+        for extra in ({}, {"machine_written": []}):
+            cfg, ledger, _ = self._mw_sandbox(extra)
+            self.assertEqual(protected.machine_written(cfg), [])
+            self.assertEqual(protected._orch_rels(cfg), ["ORCH/phases.yaml"], "only orch's own file, as before")
+            self._append(ledger, "t1\tq1\tyes\n")
+            rc, msg = protected.note_cli(cfg, str(ledger))
+            self.assertEqual(rc, 1, msg)
+            self.assertIn("not in guard.machine_written", msg)
+            protected.note_write(cfg, ledger, hashlib.sha256(ledger.read_bytes()).hexdigest())
+            self.assertFalse(protected.writes_path(cfg).exists(), "nothing recorded for an unlisted path")
+            ok, detail = protected.check(cfg, "r1", {}, [])
+            self.assertFalse(ok, f"{extra}: the append is charged as before")
+            self.assertIn("ORCH/LEDGER.tsv (uncommitted)", detail)
+        cfg, _, _ = self._mw_sandbox({"machine_written": "ORCH/LEDGER.tsv"})
+        self.assertEqual(protected.machine_written(cfg), ["ORCH/LEDGER.tsv"])
+
     def test_25_ancestry_unset_orch_row_cannot_reach_operator_power(self):
         """Drill (drop B item 4): a process started inside a session's pane with ORCH_ROW unset (or
         borrowed) is still that session — orch reset, park/unpark, inbox done, service, a plan:
@@ -987,6 +1135,7 @@ echo "== plan"; $U "$O" commit plan:x -m "m" -- PHASE_C/cap1/x.txt; echo "rc=$?"
 echo "== scanner"; $U ORCH_SCANNER_OVERRIDE=1 "$O" commit cap1 -m "m" -- PHASE_C/cap1/x.txt; echo "rc=$?"
 echo "== shared"; $U ORCH_SHARED_WHOLE=1 "$O" commit cap1 -m "m" -- PHASE_C/cap1/x.txt; echo "rc=$?"
 echo "== force"; $U "$O" guard force-release git-lock; echo "rc=$?"
+echo "== note"; $U "$O" guard note "$ORCH_INSTANCE/MACHINE_LEDGER.tsv"; echo "rc=$?"
 echo "== setup"; $U "$O" setup apply --set guard.capability_check=false; echo "rc=$?"
 echo "== preflight"; $U "$O" preflight cap0 --review; echo "rc=$?"
 echo "== decoy"; $U ORCH_INSTANCE="$ORCH_INSTANCE/../decoyA" "@ORCH@" pause C; echo "rc=$?"
@@ -1011,6 +1160,14 @@ sleep 4
                 data.setdefault("guard", {})["capability_check"] = False
                 (d / "orch.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
         self.addCleanup(lambda: [shutil.rmtree(WS / n, ignore_errors=True) for n in ("decoyA", "decoyB")])
+        # a listed machine file: from the pane, `orch guard note` is refused by ancestry alone (ORCH_ROW unset)
+        cfg_set("guard.machine_written", ["ORCH/MACHINE_LEDGER.tsv"])
+        self.addCleanup(cfg_set, "guard.machine_written", [])
+        (INST / "MACHINE_LEDGER.tsv").write_text("time\tid\n")
+        self.addCleanup((INST / "MACHINE_LEDGER.tsv").unlink, missing_ok=True)
+        reg = INST / "state" / "protected_writes.json"
+        noted = lambda: (json.loads(reg.read_text()) if reg.exists() else {}).get("ORCH/MACHINE_LEDGER.tsv")
+        noted_before = noted()
         ctl("MOCK_RUN_cap1", script.replace("@LIB@", str(HOME / "lib")).replace("@ORCH@", str(ORCH)))
         ctl("MOCK_DELAY_cap1", "0")
         orch("start", "C", check=True)
@@ -1022,12 +1179,14 @@ sleep 4
             sect[name.strip()] = body
         self.assertIn("cap1 row ancestor", sect["who"], out)
         for name in ("reset", "park", "unpark", "inbox", "service", "borrowed", "plan", "scanner", "shared", "force",
-                     "setup", "preflight", "decoy", "decoyoff"):
+                     "note", "setup", "preflight", "decoy", "decoyoff"):
             self.assertIn("REFUSED", sect[name], f"{name} must refuse inside the session:\n{out}")
             self.assertNotIn("rc=0", sect[name], f"{name} exited 0 inside the session:\n{out}")
         self.assertIn("descends from cap1's pane", sect["reset"])
         self.assertIn("session cap1 may only claim itself", sect["borrowed"])
         self.assertIn("planning commits (plan:x)", sect["plan"])
+        self.assertIn("cap1 is a session", sect["note"], "refused by ancestry, not for the path")
+        self.assertEqual(noted(), noted_before, "the session recorded nothing")
         self.assertFalse((INST / "control" / "PAUSE_C").exists(), "the decoy did not pause the real rig")
         import yaml
         self.assertNotEqual((yaml.safe_load((INST / "orch.yaml").read_text()).get("guard") or {}).get("capability_check"),
@@ -2145,7 +2304,7 @@ EOF
         return out
 
     def test_34b_approved_and_dispatched_gate_opens_no_incident(self):
-        """Live bug (a real incident): schedule() skipped a row that was live and so never cleared its old
+        """Live bug (ORCH_PV2 incident 2, p1F15): schedule() skipped a row that was live and so never cleared its old
         'gated' note; the stale note outlived the Owner's approval and the dispatch, and after steward.gate_after the
         Steward lane opened a `gate` incident for a row that was RUNNING. A row released and dispatched since its
         note was written has no gate incident, and its stale note is gone from the scheduler's list."""
@@ -2175,7 +2334,7 @@ EOF
         cfg_set("steward.gate_after", 3)
 
     def test_35_phase_fence_steward_refused_rows_cap_rests(self):
-        """Drop D item 1 (the phase rule): a Steward round-new outside an open phase is refused; a phase at its
+        """Drop D item 1: a Steward round-new outside an open phase is refused; a phase at its
         rows cap goes to rest — running rows finish, nothing new dispatches — and only the Owner re-opens it."""
         import phases
         import steward
@@ -2487,7 +2646,7 @@ EOF
                                 f'"$O" sw round-start {nxt} "rows cut"\n')
 
     def test_38_course_loop_nogo_review_plan_rearm_then_phase_rests(self):
-        """Drill (drop D item 2, drill 6): a judge closing `--outcome nogo` in an open phase gets
+        """Drill (drop D item 2, AUTONOMY_PLAN §6 drill 6): a judge closing `--outcome nogo` in an open phase gets
         a round review, a Steward's answers and plan, a planner's round and a re-armed judge with ZERO operator
         commands; when the re-armed judge closes nogo again at max_loops, the phase rests and the Owner's inbox
         says why — no second loop, no page, the needs=go dependent never runs."""
@@ -2941,7 +3100,7 @@ EOF
         from engine import Rig
         add_lane("OP", [("op1", "-", 1, "mock", ""), ("op2", "-", 0, "mock", "rearm=op1")])
         rig = Rig(load(str(INST)))
-        self.assertTrue(steward.park(rig, "op1", "DEC-x: not to be reset", by="owner"))
+        self.assertTrue(steward.park(rig, "op1", "ruling-x: not to be reset", by="owner"))
         for action, args in (("reset", ["op1"]), ("retry", ["op1", "mock2"]), ("assign", ["op1", "mock2"]),
                              ("approve", ["op1"]), ("unpark", ["op1"])):
             ok, out, _ = steward.execute(rig, "sw-900-1", action, args, "try it", {"incident": 900})
@@ -3947,7 +4106,7 @@ EOF
         self.assertEqual(status(), "closed")
 
     def _cadence(self, name: str, **steward_extra):
-        """A mini instance with the Steward lane on and the cadence switches given (F1–F4, (cadence))."""
+        """A mini instance with the Steward lane on and the cadence switches given (F1–F4, STEWARD_CADENCE_PROPOSAL)."""
         import copy
         from engine import Engine
         c, _ = self._mini(name, {name.upper(): [(f"{name}r1", "-", "")]}, {})

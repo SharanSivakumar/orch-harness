@@ -375,7 +375,7 @@ def events_panel(res: Resolver, snap: Dict[str, Any], n: int = 1) -> Panel:
         except Exception:
             continue
     rows.sort(key=lambda r: r[0])
-    t = Table(box=None, expand=True, show_header=False, pad_edge=False, padding=0)
+    t = Table(box=box.SIMPLE, expand=True, show_header=False, pad_edge=False)
     t.add_column(width=8, style="dim"); t.add_column(width=3)
     t.add_column(overflow="ellipsis", no_wrap=True)
     for ts, lane, msg in rows[-n:]:

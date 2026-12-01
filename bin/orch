@@ -16,6 +16,7 @@
 #   orch assign <id> <executor|default>   orch assignments [all]   orch approve <id>
 #   orch dispatch <id>           orch reset <id>          orch adopt <id>     orch prompt <id>... | --all-pending
 #   orch rearm <id> "reason" | orch rearm round-start <tag> "reason"   (a row with rearm= on its queue line asks the engine)
+#   orch handover <id> "reason"  a long row's session ends on purpose; a fresh one continues it (handover.max)
 #   orch row add <lane> "<queue line>" "why"   add a row (operator; planner / course-loop sessions: the engine validates)
 #   orch row diff | orch row sync ["why"]      queue edits outside row add (guard.queue_watch); sync = operator accepts
 #   orch done <id> "summary"     orch blocked <id> "reason"     orch escalate <id> "why"   (ROUTE_A)
@@ -31,11 +32,11 @@
 #   orch report [--round R] [--json]
 # Guard
 #   orch hold <id> <res>[,<res>...] -- <cmd...>   orch commit <id|plan:TAG> -m "msg" -- <paths...>
-#   orch lease acquire|release <res> <owner>      orch guard status|start|finish|allowlist|protected|force-release
+#   orch lease acquire|release <res> <owner>      orch guard status|start|finish|allowlist|protected|note|force-release
 #   orch longrun [--venv <dir>] <log> -- <cmd...>  orch venvcheck <venv>
 # Autonomy (v3)
 #   orch service install|uninstall|status         systemd user units: engine, bot, dead-man timer
-#   orch steward status|incidents|log|inbox [done <k>]    the Steward lane (incidents, acts, Owner inbox, duties)
+#   orch steward status|incidents|log|inbox [done <k>|sync]  the Steward lane (incidents, acts, Owner inbox, duties)
 #   orch steward close <n> "why"                  the Owner closes an incident by hand (owner-closed; refused in a session)
 #   orch park <row> ["why"] | orch unpark <row>   the Owner parks/releases a row (a named carry)
 #   orch revert [<k> [--dry-run]]                 the Owner undoes STEWARD_LOG line k (one orch command; else printed)
@@ -45,6 +46,7 @@
 #   orch why <id>                                 plain words: the row's phase, its blocker, its last 5 events
 #   orch sw <action> … "why"                      Steward/planner sessions only (engine-validated)
 #   orch digest [--send] [--since <epoch>]        the Owner's digest (digest.times sends it on schedule)
+#   orch mail send|wait|read|inbox|register …     one-line messages between sessions (README: Mail between sessions)
 #   orch spend run --provider P --est USD [--row id] [--envelope id] -- <cmd…>   a paid command, reserved
 #                                                 against the approved caps (over a cap: SPEND_WAIT <id>, exit 75)
 #   orch spend status|ledger|caps [approve]|answer <id> A|B   the spend governor (approve/answer: the Owner's)
@@ -58,6 +60,7 @@ set -u
 ORCH_BIN="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ORCH_HOME="$(dirname "$ORCH_BIN")"
 LIB="$ORCH_HOME/lib"
+CORE="$LIB/orchestrator_core.sh"
 GUARD="$LIB/parallel_guard_core.sh"
 export ORCH_HOME
 
@@ -145,7 +148,8 @@ watchdog:
   telegram_chat_id: ""
   bot_token_env_var: "STATUS_BOT_TOKEN"
   status_bot_allowed_user: ""
-  env_file: "~/.config/orch/env"
+  env_file: "~/.hermes/.env"
+  hermes_push_fallback: true
   push_min_urgency: "normal"   # normal | critical — which engine events reach the phone
   poll_interval: 20
   quiet_hours:
@@ -157,13 +161,13 @@ YAML
   if [[ ! -f "$dir/queue_A.tsv" ]]; then
     printf '%s\n' \
       '# Lane A ladder. Columns, whitespace-separated:' \
-      '#   id  deps  gate  executor  plan_path  [extras…]' \
+      '#   id  deps  hard_gate  executor  plan_path  [extra_allowlist_paths]' \
       '# deps: comma-separated row ids, or - for none.' \
-      '# gate: 1 = the engine stops before this row until `orch approve <id>`.' \
+      '# hard_gate: 1 = the watcher stops before this row until `orch approve <id>`.' \
       '# plan_path: relative to the workspace, e.g. PHASE_A/setup/PLAN.md' \
-      '# extras (optional 6th column on): metadata tokens (res=, reviewer=, timeout=, prio=) or extra allowlist paths' \
+      '# extra allowlist (optional 6th column): comma/space separated extra paths' \
       '#   this row may stage, on top of its own phase folder + report pack.' \
-      '# The engine rescans this file every pass — appending rows live is SAFE.' \
+      '# The watcher rescans this file every pass — appending rows live is SAFE.' \
       '' > "$dir/queue_A.tsv"
     echo "wrote $dir/queue_A.tsv (empty ladder)"
   fi
@@ -208,19 +212,20 @@ WRAP
 bot(){
   eval "$(cfg_sh)"
   local win="orch-bot"
+  local -a tmx=(tmux ${ORCH_TMUX_SOCKET:+-L "$ORCH_TMUX_SOCKET"})   # the rig's own server
   case "${1:-status}" in
     start)
-      tmux has-session -t "$ORCH_TMUX" 2>/dev/null || tmux new-session -d -s "$ORCH_TMUX" -n control -c "$ORCH_ROOT"
-      if tmux list-windows -t "$ORCH_TMUX" -F '#{window_name} #{pane_dead}' | grep -q "^$win 0$"; then
+      "${tmx[@]}" has-session -t "$ORCH_TMUX" 2>/dev/null || "${tmx[@]}" new-session -d -s "$ORCH_TMUX" -n control -c "$ORCH_ROOT"
+      if "${tmx[@]}" list-windows -t "$ORCH_TMUX" -F '#{window_name} #{pane_dead}' | grep -q "^$win 0$"; then
         echo "status bot already running (tmux window '$win')"
       else
-        tmux kill-window -t "$ORCH_TMUX:$win" 2>/dev/null || true
-        tmux new-window -d -t "$ORCH_TMUX" -n "$win" -c "$ORCH_ROOT" \
+        "${tmx[@]}" kill-window -t "$ORCH_TMUX:$win" 2>/dev/null || true
+        "${tmx[@]}" new-window -d -t "$ORCH_TMUX" -n "$win" -c "$ORCH_ROOT" \
           "ORCH_INSTANCE='$ORCH_INSTANCE' python3 '$LIB/telegram_bot.py' daemon"
         echo "status bot started (tmux window '$win' in session $ORCH_TMUX)"
       fi ;;
-    stop)   tmux kill-window -t "$ORCH_TMUX:$win" 2>/dev/null && echo "status bot stopped" || echo "status bot was not running" ;;
-    status) tmux list-windows -t "$ORCH_TMUX" -F '#{window_name} #{pane_dead}' 2>/dev/null | grep -q "^$win 0$" \
+    stop)   "${tmx[@]}" kill-window -t "$ORCH_TMUX:$win" 2>/dev/null && echo "status bot stopped" || echo "status bot was not running" ;;
+    status) "${tmx[@]}" list-windows -t "$ORCH_TMUX" -F '#{window_name} #{pane_dead}' 2>/dev/null | grep -q "^$win 0$" \
               && echo "status bot RUNNING (tmux $ORCH_TMUX:$win)" || echo "status bot not running" ;;
     poll)   python3 "$LIB/telegram_bot.py" poll ;;
     test)   python3 "$LIB/telegram_bot.py" test ;;
@@ -258,6 +263,7 @@ case "$cmd" in
   revert)      exec python3 "$LIB/revert.py" "$@" ;;
   why)         exec python3 "$LIB/why.py" "$@" ;;
   digest)      exec python3 "$LIB/digest.py" "$@" ;;
+  mail)        exec python3 "$LIB/mail.py" "$@" ;;
   spend)       exec python3 "$LIB/spend.py" "$@" ;;
   phase)       exec python3 "$LIB/phases.py" "$@" ;;
   longrun)     exec "$LIB/longrun.sh" longrun "$@" ;;
@@ -268,9 +274,9 @@ case "$cmd" in
   commit)      exec "$GUARD" commit "$@" ;;
   guard)       exec "$GUARD" "$@" ;;
   # engine surfaces
-  start|night|day|pause|resume|stop|unstop|disable|assign|assignments|approve|dispatch|done|blocked|escalate|verdict|reset|rearm|adopt|prompt|lease|engine|migrate)
+  start|night|day|pause|resume|stop|unstop|disable|assign|assignments|approve|dispatch|done|blocked|escalate|verdict|reset|rearm|handover|adopt|prompt|lease|engine|migrate)
                exec python3 "$CTL" "$cmd" "$@" ;;
-  version)     echo "orch 2.0.0 — $ORCH_HOME @ $(git -C "$ORCH_HOME" rev-parse --short HEAD 2>/dev/null)$( [[ -n $(git -C "$ORCH_HOME" status --porcelain 2>/dev/null | grep -v __pycache__) ]] && echo ' (dirty)')" ;;
+  version)     echo "orch 2.1.0 — $ORCH_HOME @ $(git -C "$ORCH_HOME" rev-parse --short HEAD 2>/dev/null)$( [[ -n $(git -C "$ORCH_HOME" status --porcelain 2>/dev/null | grep -v __pycache__) ]] && echo ' (dirty)')" ;;
   ""|help|-h|--help) usage ;;
   *)           echo "unknown command '$cmd'"; echo; usage; exit 1 ;;
 esac

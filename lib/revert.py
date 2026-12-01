@@ -220,6 +220,7 @@ def apply(rig, argv: List[str], k: int) -> Tuple[bool, str]:
     if op == "inbox-done":
         steward._append(steward.sdir(cfg) / "inbox.jsonl",
                         json.dumps({"k": int(argv[1]), "status": "done", "done": time.strftime("%F %T"), "by": by}) + "\n")
+        steward.sync_inbox_md(cfg)
         return True, f"inbox item {argv[1]} marked done"
     if op == "rm-go":
         rid = argv[1]
@@ -281,19 +282,29 @@ def run(rig, k: int, via: str = "shell", extra: Optional[Dict[str, Any]] = None)
 # nobody can change its content afterwards. The engine trusts a request only from the rig's Telegram bot,
 # and the bot trusts an answer only from the rig's engine (GDV3-3 (2)).
 REQ_MEMFD, ANS_MEMFD = "orch-revert", "orch-revert-answer"
+# Linux memfd seal constants: some Python builds (measured: a venv Python 3.14.9 ahead of /usr/bin on PATH) leave them out
+# of `fcntl` although the kernel has them; their values are fixed Linux ABI (fcntl.h: F_LINUX_SPECIFIC_BASE 1024 + 9/10,
+# seals 1/2/4/8), so the sealed channel works whichever python3 runs it. Not Linux: None, and sealing() is False as before.
+_LINUX = sys.platform.startswith("linux")
+F_ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1033 if _LINUX else None)
+F_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1034 if _LINUX else None)
+F_SEAL_SEAL = getattr(fcntl, "F_SEAL_SEAL", 0x0001)
+F_SEAL_SHRINK = getattr(fcntl, "F_SEAL_SHRINK", 0x0002)
+F_SEAL_GROW = getattr(fcntl, "F_SEAL_GROW", 0x0004)
+F_SEAL_WRITE = getattr(fcntl, "F_SEAL_WRITE", 0x0008)
 _HELD: Dict[str, Tuple[int, float]] = {}       # engine side: answer memfds kept open for the bot to read
 HOLD_SECS = 300
 
 
 def sealing() -> bool:
-    return hasattr(os, "memfd_create") and hasattr(fcntl, "F_ADD_SEALS") and Path("/proc/self/fd").is_dir()
+    return hasattr(os, "memfd_create") and F_ADD_SEALS is not None and F_GET_SEALS is not None and Path("/proc/self/fd").is_dir()
 
 
 def sealed(name: str, rec: Dict[str, Any]) -> int:
     fd = os.memfd_create(name, os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
     os.write(fd, json.dumps(rec, sort_keys=True, default=str).encode())
-    fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
-                fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL)
+    fcntl.fcntl(fd, F_ADD_SEALS,
+                F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)
     return fd
 
 
@@ -308,8 +319,8 @@ def read_sealed(pid: Any, fd: Any, name: str) -> Tuple[Optional[Dict[str, Any]],
         if not os.readlink(p).startswith(f"/memfd:{name} "):
             return None, f"fd {fd} of pid {pid} is not a {name} memfd"
         with open(p, "rb") as f:
-            need = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL
-            if fcntl.fcntl(f.fileno(), fcntl.F_GET_SEALS) & need != need:
+            need = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL
+            if fcntl.fcntl(f.fileno(), F_GET_SEALS) & need != need:
                 return None, f"the {name} memfd is not sealed"
             rec = json.loads(f.read(65536).decode())
         return (rec, "") if isinstance(rec, dict) else (None, "the sealed record is not an object")

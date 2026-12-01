@@ -5,20 +5,20 @@ One source of truth for every surface: the bash engine sources this via
 `--sh` (a shell-eval'able KEY=VALUE dump), the Rich TUI and the Telegram bot
 import `load()` directly. Nothing else may parse orch.yaml.
 
-Path model (three distinct roots — an earlier generation conflated them):
+Path model (three distinct roots — the Cycle-12 rig conflated them):
 
   instance   the directory holding orch.yaml
-             (e.g. docs/rig)
+             (e.g. Docs/Cycle13/ORCH)
   workspace  the cycle/project folder queue plan paths are relative to
-             (default: instance/..  ->  docs)
+             (default: instance/..  ->  Docs/Cycle13)
   root       the directory executors are launched in — their cwd, and the
              base every path printed into a prompt is relative to
              (default: workspace/../..  ->  the project root)
   git_repo   the repository parallel_guard stages and commits into
              (default: the workspace)
 
-`root` and `git_repo` may be genuinely different: executors run from the code
-repository, while plan and report commits land in a separate docs repository.
+`root` and `git_repo` are genuinely different in many projects: executors run from
+the project root but commits land in a docs repo such as Docs/Cycle12/.git.
 """
 from __future__ import annotations
 
@@ -44,6 +44,15 @@ DEFAULTS: Dict[str, Any] = {
         "root": "../../..",
         "workspace": "..",
         "tmux_session": "orch",
+        # The rig's own tmux server (`tmux -L <name>`; case). "" is the user's default server (unchanged). Every
+        # tmux call of the framework reaches it (lib/tmuxio.socket_args; `--sh` exports ORCH_TMUX_SOCKET), so a bare
+        # `tmux kill-server` typed anywhere without $TMUX never reaches the rig.
+        "tmux_socket": "",
+        # Names (shell globs) removed from every launched session's environment (lib/session_env.sh), besides TMUX
+        # and TMUX_PANE, which are always removed: a session's tmux commands then cannot reach the server it runs on
+        # through an inherited $TMUX, and the rig's paging credentials (read by `orch notify` from watchdog.env_file)
+        # never reach a session's tools.
+        "session_env_strip": ["STATUS_BOT_*", "TELEGRAM_*", "*THREAD_ID*"],
         "reports_dir": "REPORTS",
     },
     "lanes": {
@@ -63,6 +72,9 @@ DEFAULTS: Dict[str, Any] = {
         "row_timeout_minutes": 0,  # 0 = none; a row may override with timeout=<min>
         "rearm_max": 5,            # engine re-arms per (caller row, target) pair, lifetime (lib/rearm.py)
         "timeout_action": "notify",  # notify | block
+        # v4: lanes served first, in this order, for dispatch AND the lease waiting line (`orch hold`); unlisted
+        # lanes after them. [] = today's order (prio, then lanes.order, then queue order)
+        "lane_priority": [],
     },
     "close": {
         "stop_lines": True,        # lib/close_check.py — no CLOSED over the row's own stop line
@@ -92,6 +104,21 @@ DEFAULTS: Dict[str, Any] = {
         "nudge_after": 1200,        # seconds of pane silence with no claim before a nudge; 0 = never
         "max_nudges": 2,
         "block_after": 0,           # seconds after the last nudge before BLOCKED "idle without sentinel"; 0 = never
+        # a row pane whose text is unchanged except for timer digits/spinner glyphs (a silent subagent wait) gets a
+        # continue nudge after content_nudge_after s (default: nudge_after), at most content_max_nudges per dispatch;
+        # never blocked or killed for it. content_nudge_text overrides the message.
+        "content_max_nudges": 3,
+        # a round may override every idle key in its round.yaml `idle:` block (lib/rounds.py round_section)
+    },
+    # v4: what a BLOCKED row that would halt does instead (rig-wide; a round may override in round.yaml `blocked:`)
+    "blocked": {
+        "action": "halt",           # halt (page critical) | park (parked for the lane's lead; a normal notification)
+    },
+    # v4: a planned hand-over of a long row to a fresh session (`orch handover <id> "why"`; lib/handover.py)
+    "handover": {
+        "max": 0,                   # hand-overs per row; 0 = the command is refused. A round may override
+        "state_file": "",           # path in the row's plan dir the next session reads first; '' = none named.
+                                    # Queue extra state=<file> wins. The framework never reads the file.
     },
     "reaper": {
         "enabled": True,
@@ -107,6 +134,12 @@ DEFAULTS: Dict[str, Any] = {
     "hooks": {},                    # optional: on_dispatch|on_claim|on_accept|on_block|on_halt|on_idle -> shell command
     "framework": {
         "allow_dirty": False,       # refuse `orch start` from a dirty framework tree
+    },
+    # Work-order size. rulings: full = the PLAN's `Rulings:` entries are inlined verbatim (the
+    # default); index = one line per id (date, state, amendments, topic) plus `orch gd show <id>`,
+    # for rigs whose round rules already carry the rulings' operative points.
+    "prompts": {
+        "rulings": "full",          # full | index
     },
     # v3 (lib/health.py): executor circuit breaker. A session that dies with no claim within
     # fast_death_secs of its dispatch is an INFRA suspect: the row is retried on the same
@@ -181,7 +214,20 @@ DEFAULTS: Dict[str, Any] = {
         "reconcile_timeout": 120,
     },
     # v3 (lib/digest.py): the Owner's view on his schedule. times: ["08:00", "18:00"]
-    "digest": {"times": [], "keep_days": 30},
+    # Short mode (opt-in), every key optional and inert by default: with max_chars > 0 the
+    # phone gets the one-line verdict of lib/digest_short.py instead of the full text, sent at the
+    # heartbeat slots (or at every slot when quiet is false); the full digest still goes to
+    # digest/<date>_<HHMM>.md. A TUNE IN goes out at once; the judge's TLDR follows a heartbeat.
+    "digest": {
+        "times": [], "keep_days": 30,
+        "max_chars": 0,             # 0 = off (today's behaviour); 300 = the phone message's ceiling
+        "quiet": False,             # short mode only: silence between the heartbeats
+        "heartbeat": ["08:00", "20:00"],   # the slots that send the short message
+        "alert_glob": "",           # a non-empty match is a deploy/outage TUNE IN (lib/digest_short.py)
+        "judge_glob": "",           # the newest match is the judge's report (TRAJECTORY + its TLDR block)
+        "scorecard_file": "",       # the scorecard history TSV the OK line's K2–K7 trend reads
+        "scorecard_column": "",     # the column of it that the trend reports
+    },
     # v3: engine self-maintenance
     "engine": {
         "self_update": True,        # re-exec on a newer TESTED framework commit (clean tree, .tested/<sha>)
@@ -209,11 +255,22 @@ DEFAULTS: Dict[str, Any] = {
         # line is ready (prompts/<id>.kick.txt). None of the built-in adapters
         # needs it; an instance may list an executor added via executors.adapters.
         "paste_kick": [],
+        # The ready marker a paste_kick TUI must show before the kick is pasted: {<executor>: <regex>}.
+        # A variant is covered by its base's entry. Empty = the generic prompt line
+        # ("Type your message" or a line ending in '>'). OpenCode's is its model footer.
+        "paste_ready": {},
         # Executors whose adapter takes the kick text as its launch prompt
         # (an argv, not a tmux paste) — e.g. opencode's --prompt. Like
         # paste_kick, listing one makes the template engine write
         # prompts/<id>.kick.txt at every dispatch.
         "arg_kick": [],
+        # Executors whose adapter starts helpers in their own session (OpenCode's `serve` helper): closing
+        # the window leaves them running because they look like a job the session detached. Listed here,
+        # lib/launch.sh records the session's processes and lib/tmuxio.py signals them by pid (SIGTERM, then
+        # SIGKILL after the grace) on every path that ends the row. [] = today's path, unchanged. A job
+        # `orch longrun` started is still left alone (it carries ORCH_DETACHED_JOB=1).
+        # Revert: remove the entries (or the key); nothing else changes.
+        "kill_by_pid": [],
         "models": {},
         "bin": {},
         # v2: extra CLI args and environment per executor (replaces wrapper scripts
@@ -241,9 +298,17 @@ DEFAULTS: Dict[str, Any] = {
         "variants": {},
         "fallback": {},
         "limit_confirm_secs": 60,
+        # limit_resume_secs / limit_resume_jitter_secs: a rate-limited session is nudged with limit_resume_text every
+        # limit_resume_secs plus a per-session offset in [0, jitter] (engine.limit_resume_due), so sessions limited
+        # together retry apart. Defaults keep the old fixed 900 s.
+        "limit_resume_secs": 900,
+        "limit_resume_jitter_secs": 0,
     },
     "guard": {
         "git_repo": "",           # empty -> workspace
+        # v4: lease waiters whose owner matches this regex queue ahead of every row (env ORCH_LEASE_PRIORITY_OWNERS
+        # wins); '' = none. Rows then queue by scheduler.lane_priority, FIFO inside a class (lib/leases.py)
+        "lease_priority_owners": "",
         "auto_phase_isolation": True,
         "shared_paths": [],
         "resources": ["git-lock"],
@@ -256,6 +321,10 @@ DEFAULTS: Dict[str, Any] = {
         # a claim that changed one unless PROGRESS names an Owner-signed ruling.
         "protected_paths": [],
         "protected_auto": True,
+        # files the rig's own tools write while rows run (a merge queue's ledger): exact paths relative to
+        # git_repo. `orch guard note <path>` (refused inside every session) records the file's sha; the close
+        # check does not charge exactly that content to running rows. [] = none (lib/protected.py)
+        "machine_written": [],
         # v3 (lib/capability.py): a caller that descends from a session's pane (/proc PPid chain
         # against the pane pids of the instance's session records) is that session, ORCH_ROW or
         # not — operator-only commands, park/unpark, inbox done, service, operator plan: commits,
@@ -273,7 +342,8 @@ DEFAULTS: Dict[str, Any] = {
         "telegram_chat_id": "",
         "bot_token_env_var": "STATUS_BOT_TOKEN",
         "status_bot_allowed_user": "",
-        "env_file": "~/.config/orch/env",
+        "env_file": "~/.hermes/.env",
+        "hermes_push_fallback": True,   # notification transport only (push via a hermes gateway), not an executor
         # Which engine events reach the phone: "normal" (default: normal + critical)
         # or "critical" (halts, Route A, forged verdicts, no-progress only). Explicit
         # `orch notify` pages from a row are never filtered.
@@ -297,6 +367,45 @@ DEFAULT_FLAVORS = {
     "gemini": "jrdev", "opencode": "jrdev",
     "codex": "codex", "manual": "manual", "mock": "hard",
 }
+
+
+SLOT_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+
+# digest (v3): the keys lib/digest.py and lib/digest_short.py read, with their types; a key the
+# framework does not know is a typo that silently does nothing, so `orch lint` refuses it.
+DIGEST_TYPES: Dict[str, str] = {
+    "times": "slot-list", "keep_days": "int", "max_chars": "int", "quiet": "bool",
+    "heartbeat": "slot-list", "alert_glob": "str", "judge_glob": "str",
+    "scorecard_file": "str", "scorecard_column": "str",
+}
+
+
+def digest_problems(digest: Any) -> Tuple[List[str], List[str]]:
+    """(errors, warnings) for the `digest:` block of one instance.
+
+    An unknown key, or a value of the wrong type, is an error (`max_chars: "300"` never applies as
+    a number); `quiet: true` without `max_chars` is a warning, because nothing is short to be quiet.
+    """
+    errs: List[str] = []
+    warns: List[str] = []
+    if not isinstance(digest, dict):
+        return [f"digest: expected a block of keys, got {type(digest).__name__}"], warns
+    for k, v in digest.items():
+        t = DIGEST_TYPES.get(k)
+        if t is None:
+            errs.append(f"digest.{k}: unknown key (known: {', '.join(sorted(DIGEST_TYPES))})")
+        elif t == "int" and (not isinstance(v, int) or isinstance(v, bool)):
+            errs.append(f"digest.{k}: expected an int, got {type(v).__name__} {v!r}")
+        elif t == "bool" and not isinstance(v, bool):
+            errs.append(f"digest.{k}: expected true or false, got {type(v).__name__} {v!r}")
+        elif t == "str" and not isinstance(v, str):
+            errs.append(f"digest.{k}: expected a string, got {type(v).__name__} {v!r}")
+        elif t == "slot-list":
+            if not isinstance(v, list) or [s for s in v if not (isinstance(s, str) and SLOT_RE.fullmatch(s))]:
+                errs.append(f"digest.{k}: expected a list of HH:MM, got {v!r}")
+    if digest.get("quiet") and not digest.get("max_chars"):
+        warns.append("digest.quiet is true but digest.max_chars is unset: nothing is short to be quiet")
+    return errs, warns
 
 
 def _merge(base: Any, over: Any) -> Any:
@@ -332,6 +441,9 @@ class Config:
         self.workspace: Path = (instance / p["workspace"]).resolve()
         self.root: Path = (instance / p["root"]).resolve()
         self.tmux_session: str = p["tmux_session"]
+        self.tmux_socket: str = str(p.get("tmux_socket") or "").strip()
+        strip = p.get("session_env_strip") or []
+        self.session_env_strip: List[str] = [str(x) for x in (strip if isinstance(strip, list) else str(strip).split())]
         self.reports_dir: str = p["reports_dir"]
 
         g = data["guard"]
@@ -535,6 +647,9 @@ class Config:
             ("ORCH_WS_PREFIX", self.ws_prefix),
             ("ORCH_REPO_PREFIX", self.repo_prefix),
             ("ORCH_TMUX", self.tmux_session),
+            # the caller's own ORCH_TMUX_SOCKET wins (a test's or sandbox's private server), else the instance's
+            ("ORCH_TMUX_SOCKET", os.environ.get("ORCH_TMUX_SOCKET", "").strip() or self.tmux_socket),
+            ("ORCH_SESSION_ENV_STRIP", " ".join(self.session_env_strip)),
             ("ORCH_REPORTS", self.reports_dir),
             ("ORCH_LANES", " ".join(self.lanes())),
             ("ORCH_POLL", str(l["poll_interval"])),
@@ -557,6 +672,7 @@ class Config:
             ("ORCH_TG_CHAT", str(w["telegram_chat_id"])),
             ("ORCH_TG_TOKEN_VAR", w["bot_token_env_var"]),
             ("ORCH_TG_ENVFILE", os.path.expanduser(w["env_file"])),
+            ("ORCH_TG_HERMES_FALLBACK", "1" if w["hermes_push_fallback"] else "0"),
             ("ORCH_QUIET_FROM", w["quiet_hours"]["from"] or ""),
             ("ORCH_QUIET_TO", w["quiet_hours"]["to"] or ""),
             ("ORCH_LIB", str(Path(__file__).resolve().parent)),
@@ -606,6 +722,11 @@ def launch_env(cfg: Config, executor: str) -> str:
            f"export ORCH_EXTRA_ARGS={q(' '.join(q(str(a)) for a in args))}"]
     if var is not None and var.get("model"):
         out.append(f"export ORCH_VARIANT_MODEL={q(str(var['model']))}")
+    kb = e.get("kill_by_pid") or []
+    if isinstance(kb, str):
+        kb = kb.split()
+    if any(k in kb for k in cfg.keys_for(executor)):
+        out.append("export ORCH_KILL_BY_PID=1")
     for k, v in env.items():
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k)):
             out.append(f"export {k}={q(os.path.expanduser(str(v)))}")

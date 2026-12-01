@@ -10,7 +10,7 @@ the brief §6. Apply it and record your own choices as one provisional ruling. F
 `docs/PLANNING_AGENT_GUIDE.md` and `docs/COURSE_LOOP.md` step ③.
 
 Stop early only on a Route A of `rules/BASE.md`, an `orch lint` / `orch preflight` error you cannot fix, or a refused
-rig command: write a decision-brief stop note beside it, page with `./orch notify`, end.
+rig command: write a decision brief stop note beside the brief, page with `./orch notify`, end.
 
 READ FIRST: <BRIEF> (authoritative) and <ANSWERS>; `<RIG>/RIG.md`; the workspace's `rules/BASE.md`;
 `<RIG>/rounds/<CUR>/RULES.md`; the project's `AGENTS.md`; the PLANs you re-cut (<RECUTS>). Rulings only by id

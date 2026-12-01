@@ -28,12 +28,16 @@ Two enforcement points:
     fails when a commit since the base (`git log -m --no-renames`; a HEAD that no longer
     descends from it is compared by `git diff`) or an uncommitted change touches a protected
     path. Operator commits are not charged; a pending edit that predates the base is not
-    charged while it stays byte for byte. The exception is an Owner ruling (see owner_ruling).
-    A Steward ruling (`SW-<k>`) never counts here.
+    charged while it stays byte for byte; nor is an uncommitted file whose content is exactly
+    the latest sha orch (ORCH_WRITTEN) or a rig tool (`guard.machine_written`, through
+    `orch guard note`, refused inside every session) recorded for it. The exception is an Owner
+    ruling (see owner_ruling). A Steward ruling (`SW-<k>`) never counts here.
 
 usage: protected.py list
        protected.py match <path>... | -              exit 0 none protected · 3 some (printed); - reads stdin
        protected.py record <sha> <id> [<path>...]    (the guard, after an operator plan: commit)
+       protected.py note <path>                      (`orch guard note`: a rig tool, outside every session, after it
+                                                      wrote a guard.machine_written file) exit 0 noted · 1 refused
 """
 from __future__ import annotations
 
@@ -162,40 +166,97 @@ def writes_path(cfg) -> Path:
 ORCH_WRITTEN = ("phases.yaml",)    # instance files orch itself rewrites while rows run (drop D)
 
 
+def machine_written(cfg) -> List[str]:
+    """guard.machine_written as repo-relative paths: files the rig's own tools write while rows run (a merge
+    queue's ledger), recorded with `orch guard note <path>`. Exact files, never globs; relative to the guard repo
+    like protected_paths; an absolute path counts only inside the guard repo. Default [] (none)."""
+    raw = (cfg.data.get("guard") or {}).get("machine_written") or []
+    if isinstance(raw, str):   # `machine_written: LEDGER.tsv` — one path, never its characters
+        raw = [raw]
+    out = []
+    for g in raw:
+        g = _norm(g)
+        if g.startswith("/"):
+            try:
+                g = str(Path(g).resolve().relative_to(cfg.git_repo.resolve()))
+            except ValueError:
+                continue
+        g = os.path.normpath(g) if g else ""
+        if g and g != "." and not g.startswith("../"):
+            out.append(g)
+    return list(dict.fromkeys(out))
+
+
 def _orch_rels(cfg) -> List[str]:
+    """The paths a recorded write may clear: ORCH_WRITTEN (in the instance) and guard.machine_written."""
     out = []
     for name in ORCH_WRITTEN:
         try:
             out.append(str((cfg.instance / name).resolve().relative_to(cfg.git_repo.resolve())))
         except ValueError:
             continue
-    return out
+    return list(dict.fromkeys(out + machine_written(cfg)))
+
+
+def _rel_of(cfg, path: Path) -> Optional[str]:
+    try:
+        return str(Path(path).resolve().relative_to(cfg.git_repo.resolve()))
+    except ValueError:
+        return None
 
 
 def note_write(cfg, path: Path, sha: str) -> None:
-    """orch itself wrote a protected path (the engine rests a phase in phases.yaml): its sha is recorded, so the
-    close check does not charge that content to the rows running meanwhile. Only the latest sha per path counts,
-    and only for ORCH_WRITTEN files (a forged entry for any other path is never honoured)."""
-    try:
-        rel = str(Path(path).resolve().relative_to(cfg.git_repo.resolve()))
-    except ValueError:
+    """orch itself, or one of the rig's own tools, wrote a protected path (the engine rests a phase in phases.yaml;
+    a merge queue appends to its ledger): its sha is recorded, so the close check does not charge that content to
+    the rows running meanwhile. Only the latest sha per path counts, and only for ORCH_WRITTEN files and
+    guard.machine_written (a forged entry for any other path is never honoured)."""
+    rel = _rel_of(cfg, path)
+    if rel is None or rel not in _orch_rels(cfg):
         return
-    if rel not in _orch_rels(cfg):
-        return
+    import fcntl
     f = writes_path(cfg)
-    try:
-        cur = json.loads(f.read_text())
-    except Exception:
-        cur = {}
-    cur[rel] = {"sha": sha, "ts": time.strftime("%F %T")}
     f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(cur, indent=1, sort_keys=True))
-    os.replace(tmp, f)
+    with open(f.with_name(f.name + ".lock"), "a") as lk:   # several writers now (the engine, the rig's tools)
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            cur = json.loads(f.read_text())
+        except Exception:
+            cur = {}
+        cur[rel] = {"sha": sha, "ts": time.strftime("%F %T")}
+        tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cur, indent=1, sort_keys=True))
+        os.replace(tmp, f)
+
+
+def note_cli(cfg, path: str) -> Tuple[int, str]:
+    """`protected.py note <path>` (`orch guard note <path>`): a rig tool records the current sha256 of a
+    guard.machine_written file it just wrote. Refused inside any session (ORCH_ROW / ORCH_KIND set, or a caller
+    descending from a session's pane): a row never clears its own write. -> (exit code, message)."""
+    import capability
+    sid = os.environ.get("ORCH_ROW") or os.environ.get("ORCH_KIND")
+    if not sid:
+        try:
+            sid = (capability.inside(cfg) or {}).get("sid", "")
+        except Exception as e:     # clearing a charge fails closed: an unknown caller records nothing
+            return 1, f"REFUSED: the session check failed ({type(e).__name__}: {e}) — nothing recorded"
+    if sid:
+        return 1, (f"REFUSED: {sid} is a session — only the rig's own tools, outside every session, record a "
+                   f"machine write (the write stays charged to the running rows)")
+    rel = _rel_of(cfg, Path(path))
+    if rel is None:
+        return 1, f"REFUSED: {path} is outside the guard repo {cfg.git_repo}"
+    if rel not in machine_written(cfg):
+        return 1, f"REFUSED: {rel} is not in guard.machine_written (the rig's own tools' files)"
+    sha = _sha(cfg, rel)
+    if sha in ("absent", "unreadable"):
+        return 1, f"REFUSED: {rel} is {sha} — nothing to record"
+    note_write(cfg, Path(path), sha)
+    return 0, f"NOTED {rel} {sha[:12]}"
 
 
 def orch_wrote(cfg, rel: str) -> bool:
-    """The protected path's current content is exactly what orch last wrote there (ORCH_WRITTEN files only)."""
+    """The protected path's current content is exactly what orch, or a rig tool through `orch guard note`, last
+    recorded there (ORCH_WRITTEN and guard.machine_written files only)."""
     if rel not in _orch_rels(cfg):
         return False
     try:
@@ -365,7 +426,7 @@ def changes(cfg, base: Dict[str, Any], pats: List[str]) -> Tuple[List[str], List
         if isinstance(snap, dict) and p in snap and snap[p] == _sha(cfg, p):
             pre_n += 1
             continue
-        if orch_wrote(cfg, p):          # orch's own write (phases.yaml at a phase's rest), not the row's
+        if orch_wrote(cfg, p):          # orch's own write (phases.yaml at a phase's rest) or a rig tool's noted one
             pre_n += 1
             continue
         hits.append(f"{p} (uncommitted)")
@@ -503,6 +564,10 @@ def main(argv: List[str]) -> int:
             return 1
         record(cfg, argv[1], argv[2], argv[3:])
         return 0
+    if argv[:1] == ["note"] and len(argv) == 2:
+        rc, msg = note_cli(cfg, argv[1])
+        print(msg)
+        return rc
     print(__doc__.split("usage:")[1].strip())
     return 2
 

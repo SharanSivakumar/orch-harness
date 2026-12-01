@@ -5,12 +5,11 @@ Every project keeps its rulings in `<workspace>/DECISIONS.md`. The file is the
 archive and is NEVER rewritten — rows append, annotate, and that is all. Two
 things went wrong with that alone:
 
-  * every agent session was told to read the whole file (a large ledger can
-    reach megabytes), which burns most of a context window on rulings that
+  * every agent session was told to read the whole file (1.3 MB in one rig,
+    1.4 MB in another), which burns most of a context window on rulings that
     were superseded long ago;
   * ids were allocated by hand («next free number at append time»), so two
-    sessions appending at once could take the same id (duplicate ids in one
-    ledger).
+    sessions appending at once took the same id (14 doubled ids in one rig's file).
 
 This tool leaves the archive alone and builds derived files next to it, in
 `<workspace>/decisions/`:
@@ -29,16 +28,16 @@ This tool leaves the archive alone and builds derived files next to it, in
 What counts as an entry (the three real ledgers use all of these):
 
   * a Markdown heading of any level whose text STARTS with an id —
-    `### DEC-493 — …`, `## DEC-12 — PROVISIONAL — …`, `## \\`DEC-426\\` — …`;
+    `### GDX-493 — …`, `## GD15-12 — PROVISIONAL — …`, `## \\`GD15-426\\` — …`;
     it runs until the next entry, or until a non-entry heading of a HIGHER
     level (fewer `#`), which opens a new section. Non-entry headings at the
-    entry's own level or deeper (`## ELI5` inside a `## DEC-253`) are body;
-  * a table row whose first cell is exactly an id — `| DEC-07 | ruling |` —
+    entry's own level or deeper (`## ELI5` inside a `## GD15-253`) are body;
+  * a table row whose first cell is exactly an id — `| GDX-07 | ruling |` —
     when its table's header cell reads `id`, or when the row stands alone (an
     append after a heading entry). Prose after the last row, up to the next
     heading or table, belongs to that row;
   * an id is an entry id only when its prefix heads >= 3 entries or is the most
-    common one, so `### \\`DEC-09\\` is SUPERSEDED …` inside an older entry
+    common one, so `### \\`GD14-09\\` is SUPERSEDED …` inside a Cycle-15 entry
     stays body. Headings inside ``` fences are ignored.
 
 Supersession is inferred conservatively, because a wrong «superseded» hides a
@@ -47,7 +46,7 @@ binding ruling from every digest reader (the worst direction to be wrong in):
   * full: B's text says `supersedes|replaces|overrules|overrides|withdraws A`
     with nothing between verb and id but «the / entry / ruling …», and nothing
     qualifying after it (end of clause, `)`, `in full`). A is inactive;
-  * partial: `supersedes DEC-23 (2)'s …`, `… A for these rows`, `the X part
+  * partial: `supersedes GDX-23 (2)'s …`, `… A for these rows`, `the X part
     of A`. A stays ACTIVE and is marked amended — partial supersession is
     what most real entries do;
   * `amends` / `reopens` never make A inactive; A is marked amended/reopened;
@@ -55,7 +54,7 @@ binding ruling from every digest reader (the worst direction to be wrong in):
     not «`o4` SUPERSEDED by …») marks it inactive;
   * negated or hypothetical verbs (`does not supersede`, `would overrule`,
     bare infinitives such as «overrule by a new entry naming …»), passive
-    citations (`WITHDRAWN (DEC-542)`) and `retire` are ignored;
+    citations (`WITHDRAWN`) and `retire` are ignored;
   * an entry that is itself withdrawn (heading or STATUS.tsv) supersedes
     nothing. STATUS.tsv (`id[#occ]<TAB>status<TAB>by<TAB>note`) always wins.
 
@@ -608,6 +607,36 @@ def binding_block(workspace, ids: Iterable[str]) -> str:
             elif e.amended_by:
                 out.append(f"> NOTE: `{e.key}` is amended/partly superseded by {', '.join(e.amended_by)}.")
             out += [e.text, ""]
+    return "\n".join(out).rstrip() + "\n"
+
+
+_BOLD = re.compile(r"\*\*(.+?)\*\*")
+
+
+def index_block(workspace, ids: Iterable[str]) -> str:
+    """One line per ruling id (no full text), for a work order whose rig sets prompts.rulings: index."""
+    ids = list(dict.fromkeys(i for i in ids if i))
+    if not ids:
+        return ""
+    src = Path(workspace) / LEDGER
+    entries = load_entries(src) if src.is_file() else []
+    out = [f"### Binding rulings — by id ({len(ids)})", "",
+           "These rulings bind this row. Your round rules carry their operative points; print one in full "
+           "with `orch gd show <id>` when your work turns on its exact wording.", ""]
+    for rid in ids:
+        hits = find(entries, rid)
+        if not hits:
+            out.append(f"- `{rid}` — NOT FOUND in `{LEDGER}`.")
+            continue
+        for e in hits:
+            bits = [f"`{_label(e)}`", e.date or "no date", e.state]
+            if e.superseded_by:
+                bits.append("superseded by " + ", ".join(e.superseded_by) + " — read that entry too")
+            if e.amended_by:
+                bits.append("amended by " + ", ".join(e.amended_by))
+            m = _BOLD.search(e.text or "")
+            topic = (e.title or (m.group(1) if m else "")).strip()
+            out.append("- " + " · ".join(bits) + (f" — {topic[:120]}" if topic else ""))
     return "\n".join(out).rstrip() + "\n"
 
 

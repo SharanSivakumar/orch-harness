@@ -5,19 +5,19 @@ A ROUND is a tag, the lanes that carry it, an optional goal, an optional rules
 delta and an optional preflight requirement:
 
     <instance>/rounds/<tag>/round.yaml
-        tag: round-a
+        tag: hkg
         title: "final push to 11/11"
         status: open | closed
-        lanes: [A, B, C]
+        lanes: [GJ, GS, GX]
         goal: {metric_cmd: "...", name: planted, direction: up, target: 11,
                instrument: v6b, stall_after: 6, run_on: accept, auto_review: true}
         preflight: {required: true}
     <instance>/rounds/<tag>/RULES.md     the round's rules delta (work orders point at it)
 
-Why: an earlier rig re-did by hand, every round, what a round object does — appending
+Why: one rig re-did by hand, every round, what a round object does — appending
 lanes to orch.yaml, layering a new EXECUTION_RULES section that "wins over" the
 last, re-placing judge/report rows, and comparing a metric whose scorer changed
-under it. Closing a round archives its lanes (most lanes were finished and
+under it. Closing a round archives its lanes (75 of 80 lanes were finished and
 still polled and drawn).
 
 Goal metric: `metric_cmd` runs from the project root after an accepted row (or on
@@ -177,6 +177,77 @@ def exec_policy(cfg: Config, lane: str) -> Dict[str, Any]:
     out["round_max_parallel"] = dict(pol.get("max_parallel") or {})
     out["round"] = tag
     return out
+
+
+# -- lane policy sections per round (v4: a long build can live as a row) ---------------------------------------
+# A round may lay its own keys over three rig sections, so a platform lane can say "a quiet build is nudged or left
+# alone, never killed" while a quick lane keeps the rig's budget:
+#   idle:     {nudge_after, max_nudges, block_after, content_nudge_after, content_max_nudges, content_nudge_text}
+#   blocked:  {action: halt|park}
+#   handover: {max, state_file}
+# Only a round the operator made counts (a round a session made, `by:`, keeps the rig's values: a session may not
+# loosen the safety nets of its own lane). An open round wins over a closed one; bad keys are ignored and named.
+SECTION_KEYS: Dict[str, Tuple[str, ...]] = {
+    "idle": ("nudge_after", "max_nudges", "block_after", "content_nudge_after", "content_max_nudges",
+             "content_nudge_text"),
+    "blocked": ("action",),
+    "handover": ("max", "state_file"),
+}
+_SECTION_CACHE: Dict[str, Any] = {}
+
+
+def _whole(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def section_problems(name: str, block: Any) -> List[str]:
+    """What is wrong with a round.yaml `<name>:` block (each bad key is ignored, never half-applied)."""
+    if block in (None, {}):
+        return []
+    if not isinstance(block, dict):
+        return [f"{name}: must be a mapping"]
+    keys = SECTION_KEYS[name]
+    out = [f"{name}.{k}: not a per-round key (have: {', '.join(keys)})" for k in block if k not in keys]
+    for k, v in block.items():
+        if k not in keys:
+            continue
+        if k in ("content_nudge_text", "state_file"):
+            if not isinstance(v, str):
+                out.append(f"{name}.{k}: a string")
+            elif k == "state_file" and (v.startswith("/") or ".." in Path(v).parts):
+                out.append(f"{name}.{k}: a path inside the row's plan dir (no leading /, no ..)")
+        elif k == "action":
+            if v not in ("halt", "park"):
+                out.append(f"{name}.action: halt or park")
+        elif not _whole(v):
+            out.append(f"{name}.{k}: a whole number ≥ 0")
+    return out
+
+
+def round_section(cfg: Config, lane: str, name: str) -> Dict[str, Any]:
+    """The rig's `<name>:` block with the lane's round's `<name>:` keys laid over it (see SECTION_KEYS). Cached on
+    the round files' mtimes: the monitor asks for every live session on every tick."""
+    base = dict(cfg.data.get(name) or {})
+    d = rounds_dir(cfg)
+    sig = tuple(sorted((str(f), f.stat().st_mtime_ns) for f in d.glob("*/round.yaml"))) if d.is_dir() else ()
+    key = f"{cfg.instance}|{name}"
+    c = _SECTION_CACHE.get(key)
+    if not c or c[0] != sig:
+        lanes: Dict[str, Dict[str, Any]] = {}
+        rs = load_rounds(cfg)
+        for closed in (False, True):
+            for t, r in rs.items():
+                if (r.get("status") == "closed") != closed:
+                    continue
+                blk = r.get(name) if isinstance(r.get(name), dict) else {}
+                if r.get("by"):
+                    blk = {}
+                good = {k: v for k, v in blk.items() if k in SECTION_KEYS[name] and not section_problems(name, {k: v})}
+                for l in [str(x) for x in (r.get("lanes") if isinstance(r.get("lanes"), list) else [])]:
+                    lanes.setdefault(l, good)
+        c = _SECTION_CACHE[key] = (sig, lanes)
+    base.update(c[1].get(lane, {}))
+    return base
 
 
 def review_key(cfg: Config, key: str) -> Tuple[str, str]:
@@ -547,6 +618,14 @@ def main() -> int:
                 bad = policy_problems(cfg, pol)
                 print(f"           executors: {', '.join(f'{k}={v}' for k, v in pol.items())}"
                       f"{'  (ignored: ' + '; '.join(bad) + ')' if bad else ''}")
+            for sec in SECTION_KEYS:
+                blk = r.get(sec)
+                if blk:
+                    bad = section_problems(sec, blk)
+                    if r.get("by"):
+                        bad = bad + [f"round made by session {r.get('by')}: the rig's {sec}: applies"]
+                    shown = ", ".join(f"{k}={v}" for k, v in blk.items()) if isinstance(blk, dict) else str(blk)
+                    print(f"           {sec}: {shown}{'  (ignored: ' + '; '.join(bad) + ')' if bad else ''}")
             g = r.get("goal")
             if g:
                 pts = [x for x in scoreboard(cfg) if x.get("series") == t]

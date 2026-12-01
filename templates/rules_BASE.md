@@ -45,7 +45,7 @@ under `orch hold <id> <res> -- <cmd>`.
 
 ## 5 · Route A and Route B
 
-**Route A** (stop: `orch escalate <id> "<why>"`, a decision-brief note in PROGRESS.md): anything in §4; a secret or personal-data
+**Route A** (stop: `orch escalate <id> "<why>"`, decision-brief note in PROGRESS.md): anything in §4; a secret or personal-data
 exposure; spend beyond a declared cap; TODO(setup) project-specific stops.
 
 **Route B** (everything else): decide, write the decision and its reasoning in PROGRESS.md before acting, proceed. A

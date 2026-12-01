@@ -1,0 +1,7 @@
+# Usage-limit banners OpenCode really printed in a session pane, one per line, verbatim (lib/fallback.py lint, case):
+# `orch lint` warns when an executor on this adapter has queued rows and its executors.limit_patterns miss one of them.
+# Add a line only from a captured pane (name the capture); never a member figure or any other PII.
+# tests/fixtures/opencode_rate_limit.txt (the provider's rate-limit message, captured 2026-10)
+Rate limit exceeded. Please try again later.
+# free tier, daily cap (a rig's OpenCode panes)
+You've used today's free messages. They reset at 1:48 AM · 12/2/2026

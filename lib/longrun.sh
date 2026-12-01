@@ -5,7 +5,7 @@
 #       Starts <command> detached in its own session (`setsid nohup`), stdout+stderr to <logfile>,
 #       stdin from /dev/null. The CHILD writes its own PID to <logfile minus .log>.pid before it
 #       execs the command, so the recorded PID is the job's real PID — never `$!`, which names the
-#       `setsid` wrapper when setsid has to fork (the recorded PID exited at once and the job
+#       `setsid` wrapper when setsid has to fork (: the recorded PID exited at once and the job
 #       ran on under another). Prints the PID and the two handover lines:
 #           tail -f <logfile>
 #           ps -p <pid> -o pid=,etime=,args=       (liveness — never a self-matching `pgrep -f`)
@@ -61,7 +61,9 @@ longrun(){ # [--venv dir] logfile -- command...
   mkdir -p "$(dirname "$log")"
   # The child records ITS OWN pid ($$ of the bash that then execs the command),
   # so the file names the job itself whatever setsid does.
-  setsid nohup bash -c 'echo $$ > "$0"; exec "$@"' "$pidf" "$@" > "$log" 2>&1 < /dev/null &
+  # ORCH_DETACHED_JOB=1 tells tmuxio this job outlives its window even for an executor listed in
+  # executors.kill_by_pid (whose every other process the rig ends by pid).
+  setsid nohup env ORCH_DETACHED_JOB=1 bash -c 'echo $$ > "$0"; exec "$@"' "$pidf" "$@" > "$log" 2>&1 < /dev/null &
   for i in $(seq 1 50); do [[ -s $pidf ]] && break; sleep 0.1; done
   [[ -s $pidf ]] || { echo "FAILED: the job wrote no PID file within 5 s — see $log"; return 1; }
   pid=$(head -1 "$pidf")

@@ -26,9 +26,14 @@ Variables available in every template and kick file:
     __ROUND__     the row's round tag ('' when its lane is in no round)
     __BASE_RULES__   <workspace>/rules/BASE.md if it exists, else ''
     __ROUND_RULES__  <instance>/rounds/<round>/RULES.md if it exists, else ''
-    __RULINGS_BLOCK__      the full text of the rulings the PLAN lists on a
-                           `Rulings:` line (lib/decisions.py), else ''
+    __RULINGS_BLOCK__      the rulings the PLAN lists on a `Rulings:` line —
+                           full text, or one line per id with prompts.rulings:
+                           index (lib/decisions.py), else ''
     __PREVIOUS_ATTEMPTS__  what earlier attempts of this row ran into, else ''
+    __CONTINUE__           "read your state file first" when the previous attempt ended by a hand-over or an
+                           interruption and the row names a state file (lib/handover.py), else ''; placed at the
+                           top of the order when the template does not place it; a hand-written order gets it as
+                           prompts/<id>.continue.md
 
 Unblocker templates additionally get __UB__, __N__, __MAX__, __EXEC__,
 __REASON__; reviewer templates __RV__, __CLAIM__, __CHECKS__, __DIFFCMD__,
@@ -49,7 +54,7 @@ Generated work orders start with an `orch:generated` marker and are re-rendered
 at every dispatch. A work order without the marker was hand-written
 and is never overwritten.
 
-__SUB__ is kept as an alias of __ID__ so older templates port verbatim.
+__SUB__ is kept as an alias of __ID__ so Cycle-6..12 templates port verbatim.
 """
 from __future__ import annotations
 
@@ -155,7 +160,7 @@ def base_vars(cfg: Config, rid: str, lane: str, executor: str, plan_ws: str) -> 
         "__ATTEMPT__": "1", "__ROUND__": rnd,
         "__BASE_RULES__": rel_to_root(cfg, base_rules) if base_rules.is_file() else "",
         "__ROUND_RULES__": rel_to_root(cfg, round_rules) if round_rules and round_rules.is_file() else "",
-        "__RULINGS_BLOCK__": "", "__PREVIOUS_ATTEMPTS__": "",
+        "__RULINGS_BLOCK__": "", "__PREVIOUS_ATTEMPTS__": "", "__CONTINUE__": "",
     }
 
 
@@ -169,6 +174,8 @@ def rulings_block(cfg: Config, plan_ws: str) -> str:
         ids = decisions.plan_rulings(plan.read_text(errors="replace"))
         if not ids:
             return ""
+        if str((cfg.data.get("prompts") or {}).get("rulings", "full")) == "index":
+            return decisions.index_block(cfg.workspace, ids)
         return decisions.binding_block(cfg.workspace, ids)
     except Exception as e:  # never fail a dispatch over the digest
         return f"<!-- orch: rulings block unavailable ({type(e).__name__}) -->"
@@ -197,6 +204,8 @@ def previous_attempts(cfg: Config, rid: str) -> str:
                 lines.append(f"- attempt {e.get('attempt')}: the session died without a claim (exit {e.get('exit', '?')})")
             elif ev == "timeout":
                 lines.append(f"- attempt {e.get('attempt')}: exceeded its time budget — {e.get('detail', '')}")
+            elif ev == "handover":
+                lines.append(f"- attempt {e.get('attempt')}: ended by a planned hand-over — {e.get('reason', '')}")
             elif ev == "retier":
                 lines.append(f"- retiered to {e.get('to')} — {e.get('detail', '')}")
         if not lines:
@@ -227,6 +236,8 @@ def finish(cfg: Config, text: str, v: Dict[str, str], marker: bool = True) -> st
     for key in ("__RULINGS_BLOCK__", "__PREVIOUS_ATTEMPTS__"):
         if v.get(key) and key not in raw:
             out = out.rstrip("\n") + "\n\n" + v[key].rstrip("\n") + "\n"
+    if v.get("__CONTINUE__") and "__CONTINUE__" not in raw:    # read first: at the top of the order
+        out = v["__CONTINUE__"].rstrip("\n") + "\n\n" + out
     return (MARKER + "\n" + out) if marker else out
 
 
@@ -251,19 +262,30 @@ def write_prompt(cfg: Config, rid: str, lane: str, executor: str, plan_ws: str,
     v["__ATTEMPT__"] = str(attempt)
     v["__RULINGS_BLOCK__"] = rulings_block(cfg, plan_ws)
     v["__PREVIOUS_ATTEMPTS__"] = previous_attempts(cfg, rid) if attempt > 1 else ""
+    try:
+        import handover
+        v["__CONTINUE__"] = handover.continue_block(cfg, rid, attempt)
+    except Exception:
+        v["__CONTINUE__"] = ""
     hand_written = out.is_file() and out.stat().st_size and not is_generated(out)
     if force or not hand_written:
         tpl = find_template(cfg, f"_TEMPLATE_{flavor.upper()}.md")
         out.write_text(finish(cfg, tpl.read_text(), v))
-    elif v["__PREVIOUS_ATTEMPTS__"]:
+    else:
         # a hand-written order is never rewritten, but the retry context still reaches the executor
-        side = cfg.prompts / f"{rid}.previous.md"
-        side.write_text(v["__PREVIOUS_ATTEMPTS__"])
+        if v["__PREVIOUS_ATTEMPTS__"]:
+            (cfg.prompts / f"{rid}.previous.md").write_text(v["__PREVIOUS_ATTEMPTS__"])
+        side = cfg.prompts / f"{rid}.continue.md"
+        if v["__CONTINUE__"]:
+            side.write_text(v["__CONTINUE__"])
+        elif side.exists():
+            side.unlink()
     # kick-driven executors (pasted or passed as the launch prompt) need a short
     # kick text pointing at the work order; rewritten at every dispatch
     if kicked(cfg, executor):
         kick = cfg.prompts / f"{rid}.kick.txt"
-        v2 = dict(v, __WORKORDER__=f"{rel_to_root(cfg, out)}", __RULINGS_BLOCK__="", __PREVIOUS_ATTEMPTS__="")
+        v2 = dict(v, __WORKORDER__=f"{rel_to_root(cfg, out)}", __RULINGS_BLOCK__="", __PREVIOUS_ATTEMPTS__="",
+                  __CONTINUE__="")
         stems = kick_stems(executor, flavor)
         ktpl = next((p for p in (template_path(cfg, s) for s in stems) if p), None)
         if ktpl is None:

@@ -21,6 +21,8 @@ os.environ["ORCH_TEST_TMUX_DIR"] = _DIR
 os.environ["TMUX_TMPDIR"] = _DIR
 os.environ.pop("TMUX", None)
 os.environ.pop("ORCH_TMUX_SOCKET", None)   # the private TMUX_TMPDIR's "default" socket is shared by plain `tmux` and tmuxio
+os.environ.pop("ORCH_INSTANCE", None)      # tmuxio falls back to the instance's project.tmux_socket; an inherited
+                                           # (real) instance must not choose a test's server; tests name their own instance
 
 
 def default_socket() -> str:

@@ -2,7 +2,7 @@
 """`orch report [--round <tag>] [--json]` — what the rig actually spent its time on.
 
 Built from state/attempts.jsonl (append-only, survives resets) and the rows'
-result files. Answers the questions an audit used to reconstruct by hand:
+result files. Answers the questions an audit once had to reconstruct by hand:
 attempts and wall-clock per row, hours spent on attempts that were later redone,
 unblock / review-reject / check-failure counts, per-executor medians, rows that
 were accepted but changed nothing, and the metric series if a goal is set.

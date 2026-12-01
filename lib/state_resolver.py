@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified state reconciliation for every orch surface (100% read-only).
 
-An earlier rig had three independent readers of the same state — the bash
+The Cycle-12 rig had three independent readers of the same state — the bash
 `status` subcommand, dashboard.py, and the Telegram poller — and they
 disagreed. Two failure modes were routine:
 
@@ -323,7 +323,7 @@ class Resolver:
             "BLOCKED": f"HALTED — {worst.id} returned BLOCKED",
             "ORPHAN": (f"ORPHAN WINDOW — a session this rig did not dispatch holds the "
                        f"name '{worst.id}' and is not working it. Close it "
-                       f"(tmux kill-window -t {self.cfg.tmux_session}:{worst.id}) and the "
+                       f"({tmuxio.cli()} kill-window -t {self.cfg.tmux_session}:{worst.id}) and the "
                        f"lane dispatches by itself · or claim it: orch adopt {worst.id}"),
             "GATED": f"HARD PAUSE before {worst.id} — release: orch approve {worst.id}",
             "SPEND_WAIT": f"WAITING FOR MONEY — {worst.id}: {worst.why}",
@@ -352,7 +352,7 @@ class Resolver:
     def allowlist(self, rid: str) -> List[str]:
         """Every path row `rid` may stage, as REPO-relative paths.
 
-        Convention replaces the 70-line `case` statement the earlier guard
+        Convention replaces the 70-line `case` statement the Cycle-12 guard
         carried. Derived, in order:
           1. the row's own phase folder     — dirname(plan_path)
           2. its report pack prefix         — <reports_dir>/<id>_

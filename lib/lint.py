@@ -11,12 +11,13 @@ Exit code 0 = clean, 1 = errors present. Warnings never fail the run.
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from typing import Dict, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config_parser import load                    # noqa: E402
+from config_parser import load, digest_problems   # noqa: E402
 from store import Store                           # noqa: E402
 from state_resolver import Resolver               # noqa: E402
 from template_engine import kicked, kick_stems, template_path  # noqa: E402
@@ -166,6 +167,13 @@ def main() -> int:
     pinned = [k for k in ("opencode", "opencode_provider") if (cfg.data["executors"].get("models") or {}).get(k)]
     if pinned:
         warns.append(f"executors.models.{', '.join(pinned)} ignored — OpenCode runs its own configured default model")
+    for x, rx in (cfg.data["executors"].get("paste_ready") or {}).items():
+        if x not in allowed:
+            warns.append(f"executors.paste_ready.{x}: '{x}' is not in executors.allowed")
+        try:
+            re.compile(str(rx))
+        except Exception as e:
+            errors.append(f"executors.paste_ready.{x}: not a valid regex ({e}) — the kick would never be pasted")
     rp = (cfg.data.get("review") or {})
     for k in ("default_reviewer", "fallback_reviewer"):
         if rp.get(k) and rp[k] not in allowed:
@@ -174,6 +182,10 @@ def main() -> int:
     # config sanity
     if cfg.data["guard"]["git_lock"] not in resources:
         errors.append(f"guard.git_lock '{cfg.data['guard']['git_lock']}' is not listed in guard.resources")
+    # digest (v3): an unknown or ill-typed key is a lint error; quiet without max_chars a warning
+    d_err, d_warn = digest_problems(cfg.data.get("digest"))
+    errors.extend(d_err)
+    warns.extend(d_warn)
     if not (cfg.git_repo / ".git").exists():
         warns.append(f"guard.git_repo {cfg.git_repo} is not a git repository — `orch commit` will fail there")
     for s in cfg.data["guard"]["compliance_scanners"]:
@@ -187,6 +199,12 @@ def main() -> int:
         for tag, rd in rmod.load_rounds(cfg).items():
             for prob in rmod.policy_problems(cfg, rd.get("executors")):
                 warns.append(f"round {tag}: {prob} — ignored")
+            for sec in rmod.SECTION_KEYS:
+                for prob in rmod.section_problems(sec, rd.get(sec)):
+                    warns.append(f"round {tag}: {prob} — ignored")
+                if rd.get("by") and rd.get(sec):
+                    warns.append(f"round {tag} was made by session {rd.get('by')}: its {sec}: is ignored "
+                                 f"(the rig's applies)")
             tiers = [k for k in (rd.get("executors") or {}) if k != "max_parallel"] if isinstance(rd.get("executors"), dict) else []
             if rd.get("by") and tiers:
                 warns.append(f"round {tag} was made by session {rd.get('by')}: executors.{', '.join(tiers)} ignored "

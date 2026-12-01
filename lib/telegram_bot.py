@@ -43,8 +43,9 @@ record an answer or a revert file for the engine.
 
 Token resolution, in order:
   1. $<watchdog.bot_token_env_var>          (process environment)
-  2. the same key inside watchdog.env_file  (default ~/.config/orch/env)
-  3. nothing -> push simply does nothing; poll idles.
+  2. the same key inside watchdog.env_file  (e.g. ~/.hermes/.env)
+  3. nothing -> push falls back to a configured hermes binary if
+     watchdog.hermes_push_fallback is true; poll simply does nothing.
 
 A NOTE ON BOT TOKENS: only one process may long-poll a given bot token. If
 another gateway already polls the token used for push, give this framework a
@@ -57,6 +58,8 @@ import fcntl
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -67,6 +70,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config_parser import load, Config          # noqa: E402
+import tmuxio                                    # noqa: E402
 from state_resolver import Resolver             # noqa: E402
 
 TRIGGERS = {"status", "st", "s", "ok", "ok?", "up?", "?"}
@@ -153,6 +157,21 @@ def send(cfg: Config, chat_id, text: str) -> bool:
     return bool(send_msg(cfg, chat_id, text))
 
 
+def hermes_push(cfg: Config, chat: str, text: str) -> bool:
+    """Fallback route: an existing hermes gateway already wired to Telegram."""
+    if not cfg.data["watchdog"]["hermes_push_fallback"]:
+        return False
+    hb = cfg.binary("hermes", "") or shutil.which("hermes") or os.path.expanduser("~/.local/bin/hermes")
+    if not (hb and os.access(hb, os.X_OK)):
+        return False
+    try:
+        subprocess.run([hb, "send", "-t", f"telegram:{chat}", text],
+                       capture_output=True, timeout=25)
+        return True
+    except Exception:
+        return False
+
+
 # --- push ------------------------------------------------------------------
 INBOX_LINE = 'answer: reply "inbox {k} <letter>" or reply to this message with the letter'
 INBOX_RE = re.compile(r"\s*inbox\s+#?([0-9]+)\s+([A-Za-z])(?:[\s.:,-]+(.*))?\s*", re.I | re.S)
@@ -214,7 +233,7 @@ def _deliver(cfg: Config, chat: str, title: str, text: str, row: str = "") -> bo
     if msg:
         record_page(cfg, msg, row, title)
         return True
-    return False
+    return hermes_push(cfg, chat, text)
 
 
 def hold(cfg: Config, title: str, body: str, row: str = "", now=None) -> None:
@@ -301,7 +320,7 @@ def snapshot(cfg: Config) -> str:
             parts.append(f"--- window {win} (tail) ---")
             parts.append(pane[:900])
         else:
-            parts.append(f"(window {win} not reachable — tmux attach -t {cfg.tmux_session})")
+            parts.append(f"(window {win} not reachable — {tmuxio.cli()} attach -t {cfg.tmux_session})")
     else:
         names = " ".join(sorted(r.windows)) or f"(tmux session {cfg.tmux_session} not running)"
         parts.append("--- tmux windows ---")
@@ -655,6 +674,7 @@ def do_doctor(cfg: Config) -> int:
     print(f"token found       {'yes' if token(cfg) else 'NO'}")
     print(f"quiet hours       {w['quiet_hours']['from'] or '-'} .. {w['quiet_hours']['to'] or '-'}"
           f"   (now inside: {in_quiet_hours(cfg)})")
+    print(f"hermes fallback   {w['hermes_push_fallback']}")
     print(f"push would send   {armed(cfg) and not in_quiet_hours(cfg) and bool(w['telegram_chat_id'])}")
     print(f"held pages        {sum(1 for _ in open(cfg.state / HELD)) if (cfg.state / HELD).exists() else 0}")
     print(f"answers           {w.get('answers', False)} (executor {answer_executor(cfg)})")

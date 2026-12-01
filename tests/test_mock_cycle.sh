@@ -58,7 +58,7 @@ SESSION="orchtest$$"
 PASS=0; FAIL=0
 # no real agent CLI can start from this suite: stubs shadow every model binary
 mkdir -p "$SBX/stubs"
-for b in claude opencode codex gemini; do
+for b in claude opencode agy codex hermes gemini; do
   printf '#!/bin/sh\necho "test stub: $0 refused"; exit 97\n' > "$SBX/stubs/$b"; chmod +x "$SBX/stubs/$b"
 done
 export PATH="$SBX/stubs:$PATH"
@@ -183,7 +183,7 @@ DEC="$SBX/project/cycle/DECISIONS.md"
 printf '# decisions\n\n## one\n\n## two\n' > "$DEC"
 git -C "$SBX/project/cycle" add DECISIONS.md && git -C "$SBX/project/cycle" commit -qm "decisions skeleton"
 sed -i '2a b1: a half-written entry of another row' "$DEC"
-printf '\n### DEC-1 — the entry of a1\n' >> "$DEC"
+printf '\n### GD-1 — the entry of a1\n' >> "$DEC"
 "$ORCH" commit a1 -m "a1 decision" -- DECISIONS.md > "$SBX/hunk1.out" 2>&1 \
   && ok "commit of a shared path by a1 succeeds" || bad "a1's shared-path commit failed: $(tail -2 "$SBX/hunk1.out")"
 git -C "$SBX/project/cycle" show HEAD:DECISIONS.md | grep -q "the entry of a1" \
@@ -232,8 +232,8 @@ else bad "dashboard failed: $(tail -3 "$SBX/dash.out")"; fi
 
 note "12b. the quick monitor renders read-only"
 if COLUMNS=160 python3 "$HOME_DIR/lib/monitor_tui.py" --once --no-color >"$SBX/monitor.out" 2>&1; then
-  grep -q "NEXT" "$SBX/monitor.out" && grep -q "NEEDS YOU" "$SBX/monitor.out" \
-    && ok "monitor renders running/next/action sections" || bad "monitor frame missing a core section"
+  grep -q "RUNNING" "$SBX/monitor.out" && grep -q "SESSIONS" "$SBX/monitor.out" && grep -q "NEEDS YOU" "$SBX/monitor.out" \
+    && ok "monitor renders running/sessions/action sections" || bad "monitor frame missing a core section"
 else bad "monitor failed: $(tail -3 "$SBX/monitor.out")"; fi
 
 note "13. the telegram bot composes a snapshot without a token"
@@ -280,15 +280,15 @@ printf '# PROGRESS d1\nThe PLAN says STOP if the heads move; that is prose, not 
 [[ -z "$(have d1)" ]] && grep -q "1 stop line(s)" "$SBX/cc1.out" && grep -q "^REFUSED" "$SBX/cc1.out" \
   && ok "orch done refused a CLOSED over a HEADS_UNCHANGED no line (falsifier, *.local*, prose and quotations not counted)" \
   || bad "orch done did not refuse the close: $(head -3 "$SBX/cc1.out")"
-printf '\n### DEC-9 — PROPOSED (d1)\nnot a signature\n' >> "$SBX/project/cycle/DECISIONS.md"
-echo 'SIGNED_RULING DEC-9' >> "$D1/PROGRESS.md"
+printf '\n### GD-9 — PROPOSED (d1)\nnot a signature\n' >> "$SBX/project/cycle/DECISIONS.md"
+echo 'SIGNED_RULING GD-9' >> "$D1/PROGRESS.md"
 "$ORCH" done d1 "closing on a proposal" > "$SBX/cc2.out" 2>&1
 [[ -z "$(have d1)" ]] && grep -q "none is a signed" "$SBX/cc2.out" \
   && ok "a PROPOSED entry is not a signed ruling (still refused)" || bad "a PROPOSED entry let the close through"
-printf '\n### DEC-8 — RATIFIED (the Owner)\nthe moved head is accepted for d1\n' >> "$SBX/project/cycle/DECISIONS.md"
-echo 'SIGNED_RULING DEC-8' >> "$D1/PROGRESS.md"
+printf '\n### GD-8 — RATIFIED (the Owner)\nthe moved head is accepted for d1\n' >> "$SBX/project/cycle/DECISIONS.md"
+echo 'SIGNED_RULING GD-8' >> "$D1/PROGRESS.md"
 "$ORCH" done d1 "closed on a signed ruling" > "$SBX/cc3.out" 2>&1
-[[ $(have d1) == CLOSED ]] && grep -q "signed ruling DEC-8" "$SBX/cc3.out" \
+[[ $(have d1) == CLOSED ]] && grep -q "signed ruling GD-8" "$SBX/cc3.out" \
   && ok "a signed (RATIFIED) ruling named in PROGRESS lets the close through" \
   || bad "the signed ruling did not let the close through: $(head -3 "$SBX/cc3.out")"
 "$ORCH" closecheck d1 >/dev/null 2>&1 && ok "orch closecheck exposes the same check (exit 0 once signed)" \
@@ -364,6 +364,40 @@ echo "# PROGRESS o1" > "$SBX/project/cycle/PHASE_O/o1/PROGRESS.md"
 "$ORCH" done o1 "opencode row closed by the CLI" > "$SBX/o1done.out" 2>&1
 [[ $(have o1) == CLOSED ]] && ok "orch done closes an opencode row (it does not write its own sentinel)" \
   || bad "orch done refused the opencode row: $(head -2 "$SBX/o1done.out")"
+
+note "19. a paste_kick executor: no --prompt, the engine pastes the kick instead"
+( cd "$SBX/project/cycle" && ORCH_BIN_OPENCODE="$STUB" ORCH_PASTE_KICK=opencode ORCH_ARG_KICK=opencode \
+    "$HOME_DIR/lib/adapters/opencode.sh" o1 opencode "$INST/prompts/o1.jrdev.md" )
+! grep -q -- "--prompt" "$SBX/oc_argv" && grep -qx -- "--auto" "$SBX/oc_argv" \
+  && ok "in paste_kick the adapter launches --auto with no --prompt (the TUI starts on its own model)" \
+  || bad "paste_kick argv: $(tr '\n' ' ' < "$SBX/oc_argv" | cut -c1-200)"
+( cd "$SBX/project/cycle" && ORCH_BIN_OPENCODE="$STUB" ORCH_PASTE_KICK=opencode_go ORCH_EXECUTOR=opencode_go \
+    ORCH_ARG_KICK= "$HOME_DIR/lib/adapters/opencode.sh" o1 opencode "$INST/prompts/o1.jrdev.md" )
+! grep -q -- "--prompt" "$SBX/oc_argv" \
+  && ok "a paste_kick variant is decided by its real name (ORCH_EXECUTOR), not the base's adapter name" \
+  || bad "variant paste_kick argv: $(tr '\n' ' ' < "$SBX/oc_argv" | cut -c1-200)"
+( cd "$SBX/project/cycle" && ORCH_BIN_OPENCODE="$STUB" ORCH_PASTE_KICK="" ORCH_ARG_KICK=opencode \
+    "$HOME_DIR/lib/adapters/opencode.sh" o1 opencode "$INST/prompts/o1.jrdev.md" )
+grep -q -- "--prompt" "$SBX/oc_argv" && grep -q "^OPENCODE KICK o1" "$SBX/oc_argv" \
+  && ok "outside paste_kick the arg_kick launch prompt is byte for byte as before" \
+  || bad "arg_kick argv changed: $(tr '\n' ' ' < "$SBX/oc_argv" | cut -c1-200)"
+if command -v python3 >/dev/null; then
+  python3 - "$INST/orch.yaml" <<'PY'
+import sys, pathlib, yaml
+f = pathlib.Path(sys.argv[1]); d = yaml.safe_load(f.read_text())
+d["executors"]["paste_ready"] = {"opencode": "([unclosed"}
+f.write_text(yaml.safe_dump(d, sort_keys=False))
+PY
+  "$ORCH" lint > "$SBX/lint_pr.out" 2>&1 && bad "lint accepted an invalid paste_ready regex" \
+    || { grep -q "paste_ready.opencode" "$SBX/lint_pr.out" \
+          && ok "lint refuses an invalid paste_ready regex" || bad "lint named no paste_ready problem: $(tail -3 "$SBX/lint_pr.out")"; }
+  python3 - "$INST/orch.yaml" <<'PY'
+import sys, pathlib, yaml
+f = pathlib.Path(sys.argv[1]); d = yaml.safe_load(f.read_text())
+d["executors"].pop("paste_ready", None)
+f.write_text(yaml.safe_dump(d, sort_keys=False))
+PY
+fi
 
 printf '\n\033[1m== result ==\033[0m\n'
 printf '  %d passed, %d failed\n' "$PASS" "$FAIL"

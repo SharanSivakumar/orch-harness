@@ -3,7 +3,7 @@
 
 A row's plan says «if X, stop». When its own instrument output or its PROGRESS
 records that stop line and the row is closed CLOSED anyway, the record hides a
-failed exact line (a row closed green over two of its own
+failed exact line (a ruling: a row closed green over two of its own
 `HEADS_UNCHANGED no` lines). `orch done <id>` therefore runs this check first and
 refuses the CLOSED when the row's evidence carries such a line, unless the row's
 PROGRESS names a signed ruling that covers it.
@@ -35,11 +35,11 @@ the line-leading forms count: `STOP …`, `REFUSED …`, `label: HEADS_UNCHANGED
 line; the instrument output it quotes is scanned on its own.
 
 The escape is a signed ruling: a line in the row's PROGRESS.md
-    SIGNED_RULING <ruling-id>          e.g.  SIGNED_RULING DEC-266
+    SIGNED_RULING <ruling-id>          e.g.  SIGNED_RULING a ruling
 whose entry exists in <workspace>/DECISIONS.md (a `### <ruling-id> ` heading)
 and is signed BY ITS OWN HEADING OR STATUS LINE: `RATIFIED` or `RULED` there,
 never merely quoted in the body. A PROPOSED or PROVISIONAL entry is
-not a signature. A table-row ledger (`| DEC-014 | RULED … |`) signs when the
+not a signature. A table-row ledger (`| GD-148 | RULED … |`) signs when the
 cell after the id opens with RULED/RATIFIED and it is not superseded (v3). A
 Steward ruling `SIGNED_RULING SW-<k>` signs a stop line only when the engine's
 state/steward/rulings.jsonl holds it with class S or P and it is about the row;
@@ -139,7 +139,7 @@ def signed_ruling(cfg, roots: List[Path], owner_only: bool = False,
     """-> (ruling id if a PROGRESS names a signed one, note).
 
     An Owner ruling is signed in <workspace>/DECISIONS.md — a `### <id>` heading entry or a
-    table-row entry (`| DEC-014 | RULED … |`), both read through lib/decisions.py. A Steward
+    table-row entry (`| GD-148 | RULED … |`), both read through lib/decisions.py. A Steward
     ruling `SW-<k>` signs only a stop line (never with `owner_only`), only from the engine's own
     record (state/steward/rulings.jsonl, class S or P), and only for the row it is about (`rid`
     named in its title or text, or the subject of its incident); a `SW-` id written into
@@ -217,7 +217,7 @@ def table_signed(dec: Path, rid: str) -> bool:
 def table_entry_signed(e) -> bool:
     """The cell after the id OPENS with RULED/RATIFIED (its first token, markdown emphasis aside) and
     that is the entry's status (decisions.STATUS) — so PROPOSED/ADOPTED/REJECTED/OPEN, «to be RULED»
-    and «DEC-14 RATIFIED by …» (another id's status) never sign."""
+    and «GD-14 RATIFIED by …» (another id's status) never sign."""
     import decisions
     if e.kind != "table" or e.status not in ("RULED", "RATIFIED"):
         return False

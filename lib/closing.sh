@@ -25,7 +25,7 @@
 
 closing_line(){ # id [pane-text] -> last matching closing line, else empty
   local id=$1 txts=${2:-}
-  [[ -z $txts ]] && txts=$(tmux capture-pane -p -J -t "=${ORCH_TMUX:?ORCH_TMUX not set}:=$id" 2>/dev/null)
+  [[ -z $txts ]] && txts=$(tmux ${ORCH_TMUX_SOCKET:+-L "$ORCH_TMUX_SOCKET"} capture-pane -p -J -t "=${ORCH_TMUX:?ORCH_TMUX not set}:=$id" 2>/dev/null)
   # A line still carrying an angle-bracket placeholder (`<the same one-sentence
   # summary>`) is the work order's own instruction, never a verdict. The TUI can
   # render the prompt's code span WITHOUT its backticks, so the template line

@@ -32,7 +32,7 @@ WS = SBX / "project" / "cycle"
 INST = WS / "ORCH"
 STUBS = SBX / "stubs"
 STUBS.mkdir(parents=True)
-for b in ("claude", "opencode", "codex", "gemini", "systemctl", "loginctl"):
+for b in ("claude", "opencode", "agy", "codex", "hermes", "gemini", "systemctl", "loginctl"):
     (STUBS / b).write_text("#!/bin/sh\necho \"test stub: $0 refused\"; exit 97\n")
     (STUBS / b).chmod(0o755)
 ENV = dict(os.environ, ORCH_INSTANCE=str(INST), ORCH_ALLOW_DIRTY="1", ORCH_NO_SYSTEMD="1",

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The Steward lane (v3): where the rig would page the Owner or go quiet, it acts.
 
-Evidence from long-running rigs: sessions sat idle for long stretches while work
-remained. Every halt waited for an operator `orch reset`; rounds and course loops
-waited for a human to start a planner; most answers to pages were simply the
-recommended option.
+Evidence (two production rigs, 2026-10-13 → 19): the rig sat with no
+session running 69 % of the time. Every halt waited for an operator `orch reset`;
+rounds and course loops waited for a human to start a planner; 7 of 8 Telegram
+answers and 17 of 19 answers in the other rig were simply the recommended option.
 
 The engine opens an INCIDENT when it sees one of:
 
@@ -47,7 +47,7 @@ to steward/incidents/<n>-<k>.md.
   ESCALATE   the next tier; past the last tier the engine parks the row and writes the
              inbox item itself. Nothing pages.
 
-Class P (new constructs, frozen schema or vocabulary changes, ADRs) is never one
+Class P (new constructs, frozen schema or vocabulary changes, ADRs — an Owner ruling) is never one
 session's: `orch sw escalate-panel "why"` + ESCALATE hands the incident to the panel tier
 (lib/panel.py: a decider whose actions are staged, an independent falsifier that CONFIRMs or
 OBJECTs).
@@ -61,7 +61,7 @@ enabled, cwd = the project root. Each stdout line `INCIDENT <subject> <summary�
 by open_for and the handled signature, so a closed one is not reopened by the same line). A failing duty with no
 INCIDENT line opens `duty:<name>`. Output: state/steward/duty_<name>.out; last start/exit: state/steward/duties.json.
 
-Cadence (README.md (Cadence); each off by default): steward.wake_on_answer turns the Owner's answers
+Cadence (docs/STEWARD_CADENCE_PROPOSAL.md; each off by default): steward.wake_on_answer turns the Owner's answers
 (`orch steward inbox done <k> [LETTER]`, or Telegram `inbox <k> <LETTER>` with watchdog.inbox_answers) into an
 `answered` incident within steward.answer_debounce seconds, whose bundle carries steward.on_answer (the rig's own
 instruction: what the Steward does next); `orch steward wake "why"` opens a `wake` incident on the next tick;
@@ -90,6 +90,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tmuxio  # noqa: E402  (printed tmux hints name the rig's server)
 
 KINDS_MECHANICAL = {"breaker", "undispatchable", "gate", "executor_fallback", "answered", "wake"}
 KINDS_JUDGMENT = {"rest", "round_review", "planner", "progress", "manual", "negative_outcome", "duty"}
@@ -281,6 +282,10 @@ def park(rig, rid: str, why: str, by: str, carry: str = "") -> bool:
     from rows import find_row
     r = find_row(rig.cfg, rid)
     rig.log(r.lane if r else "", f"PARKED {rid} by {by} — {cell(why, 200)}")
+    # a park ends the session: for an executor listed in executors.kill_by_pid the recorded processes are
+    # signalled and its window removed; every other executor is left exactly as today (no record says kill=true)
+    import tmuxio
+    tmuxio.kill_if_listed(rig.session, rid, state=rig.cfg.state)
     return True
 
 
@@ -986,7 +991,7 @@ def execute(rig, sid: str, action: str, args: List[str], why: str, d: Dict[str, 
             if fence:
                 return False, fence, ""
             ok, out = dispatch_planner(rig, d.get("incident"), args[0], why)
-            return ok, out, (f"tmux kill-window -t {cfg.tmux_session}:{out}; git revert the planner's "
+            return ok, out, (f"{tmuxio.cli()} kill-window -t {cfg.tmux_session}:{out}; git revert the planner's "
                              f"plan:{args[0]} commit") if ok else ""
         if action == "rule":
             # rule <S|P> <title> <text> <revert>
@@ -1606,7 +1611,7 @@ def tick(rig, notes: Dict[str, str]) -> None:
             rig.st.engine_log(f"steward: idle watch failed ({type(e).__name__}: {e})")
 
 
-# -- cadence: the Owner's answers wake the Steward; the idle watchdog pages (README.md (Cadence)) --
+# -- cadence: the Owner's answers wake the Steward; the idle watchdog pages (docs/STEWARD_CADENCE_PROPOSAL.md) --
 WAKE_FILE = "STEWARD_WAKE"
 ANSWER_DEBOUNCE = 120
 ANSWER_MAX_WAIT = 600
@@ -1651,6 +1656,38 @@ def mark_inbox_done(cfg, k: int, letter: str = "", note: str = "", by: str = "ow
     if note:
         rec["note"] = note
     _append(sdir(cfg) / "inbox.jsonl", json.dumps(rec, sort_keys=True) + "\n")
+    sync_inbox_md(cfg)
+
+
+def sync_inbox_md(cfg) -> int:
+    """Mark answered items in the human view steward/INBOX.md: the heading `## <k>. <title>` becomes
+    `## <k>. [DONE <date> · <letter>] <title>`, so the file no longer reads as open pages. inbox.jsonl stays the record;
+    bodies are left as written. Idempotent, under the lock `_append` takes. Returns the number of headings marked."""
+    f = hdir(cfg) / "INBOX.md"
+    done = {int(i["k"]): i for i in inbox_items(cfg, open_only=False) if i.get("status") not in (None, "open")}
+    if not done or not f.exists():
+        return 0
+    import fcntl
+    n = 0
+    try:
+        with open(f, "r+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            lines = fh.read().split("\n")
+            for j, ln in enumerate(lines):
+                m = re.match(r"## (\d+)\. (?!\[DONE)", ln)
+                if not m or int(m.group(1)) not in done:
+                    continue
+                it = done[int(m.group(1))]
+                tag = "DONE " + str(it.get("done") or "")[:16] + (f" · {it['answer']}" if it.get("answer") else "")
+                lines[j] = f"## {m.group(1)}. [{tag.strip()}] " + ln[m.end():]
+                n += 1
+            if n:
+                fh.seek(0)
+                fh.write("\n".join(lines))
+                fh.truncate()
+    except OSError:
+        return 0
+    return n
 
 
 def item_letters(body: str) -> List[str]:
@@ -1914,6 +1951,9 @@ def ops(argv: List[str]) -> int:
             note = " ".join(rest[1:] if letter else rest)
             mark_inbox_done(cfg, k, letter=letter, note=note)
             print(f"inbox item {k} marked done" + (f" (answer {letter})" if letter else ""))
+            return 0
+        if len(argv) >= 2 and argv[1] == "sync":
+            print(f"INBOX.md: {sync_inbox_md(cfg)} answered item heading(s) marked [DONE]")
             return 0
         for it in inbox_items(cfg):
             print(f"{it['k']}. {it['title']}  (row {it.get('row') or '-'}, {it['ts']})\n{it.get('body', '')}\n")

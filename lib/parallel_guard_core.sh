@@ -3,7 +3,7 @@
 #
 # It does NOT stop sessions overlapping. It stops them overlapping *on a
 # resource*, and it stops one session staging another session's half-finished
-# work. Generalized from the earlier per-lane guard; the 70-line
+# work. Generalized from the Cycle-10..12 guard (GD10-21 lineage); the 70-line
 # hand-maintained `case` allowlist is gone — the allowlist is now DERIVED
 # (see state_resolver.allowlist).
 #
@@ -13,6 +13,7 @@
 #   orch guard start|finish <id>
 #   orch guard allowlist <id>
 #   orch guard protected                     (the Owner's paths, lib/protected.py)
+#   orch guard note <path>                   (a rig tool records its own write; guard.machine_written)
 #   orch guard force-release <resource>      (operator only)
 #
 # `hold` acquires, runs, and releases EVEN IF the command fails or is killed:
@@ -225,7 +226,7 @@ $(printf '         %s\n' $allow)"
 
   # Shared paths (guard.shared_paths) are staged HUNK BY HUNK: only the hunks
   # that name this row go in; every other row's pending edit of the same file
-  # stays in the working tree for its own commit (a whole-file add
+  # stays in the working tree for its own commit ( — a whole-file add
   # carried another row's half-written entry under this row's message).
   local -a plain=() shared=()
   local sp is_shared
@@ -253,7 +254,7 @@ $(printf '         %s\n' $allow)"
     fi
     (( hs_rc == 0 )) || { git reset -q; die "hunk staging of '$rp' failed (exit $hs_rc) — nothing committed, index reset"; }
   done
-  # Compare the REAL name, never the C-quoted one: non-ASCII
+  # Compare the REAL name, never the C-quoted one (GD10-24 A3): non-ASCII
   # filenames otherwise fail every pack commit.
   # --no-renames: a staged rename lists its source too (a `git mv` out of a protected or another
   # row's path would otherwise show only its destination)
@@ -301,7 +302,7 @@ $(printf '%s\n' "$prot" | sed 's/^/         /; s/\t/   (pattern: /; s/$/)/')
   # --- pluggable compliance scanners -------------------------------------
   # Each configured scanner is called as:  <scanner> --check <file>...
   # over COPIES of the staged blobs (content, not paths). Non-zero exit =
-  # refuse. This is where a project puts its private / secret /
+  # refuse. This is where a project puts its client-material / secret /
   # licence checks; the framework ships none.
   local hit=0
   if [[ -n "${ORCH_SCANNERS// }" ]]; then
@@ -368,8 +369,9 @@ case "${1:-}" in
   finish)        cmd_finish "${2:-}" ;;
   allowlist)     cmd_allowlist "${2:-}" ;;
   protected)     python3 "$ORCH_LIB/protected.py" list ;;
+  note)          shift; python3 "$ORCH_LIB/protected.py" note "$@" ;;
   hold)          shift; cmd_hold "$@" ;;
   commit)        shift; cmd_commit "$@" ;;
   force-release) cmd_force_release "${2:-}" ;;
-  *) sed -n '2,18p' "$0"; exit 1 ;;
+  *) sed -n '2,19p' "$0"; exit 1 ;;
 esac

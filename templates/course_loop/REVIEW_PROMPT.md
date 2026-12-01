@@ -3,7 +3,7 @@
 Fill the blanks, then paste everything below the line. A project may keep a filled copy with its own specifics
 (what to measure, where its reports are); that copy wins where they differ.
 
-- `<RIG>` — the instance folder, e.g. `docs/my-rig`
+- `<RIG>` — the instance folder, e.g. `Docs/Cycle17/ORCH`
 - `<CUR>` — the round under review
 - `<TAG>` — a new, unused tag for the next round (check `<RIG>/rounds/` and `./orch round list`)
 - `<TRIGGER>` — one line: why the loop is entered
@@ -17,7 +17,7 @@ ask the Owner ONE batch of decisions, and write a brief plus a planning prompt t
 fully unattended. Follow the framework's `docs/COURSE_LOOP.md`.
 
 THE GOAL AND THE BARS ARE FIXED; THE ROUTE CAN CHANGE. Replan the route, never the goal. Never propose to move a bar,
-threshold, denominator, definition, key, a tolerance, scorer or test to reach the goal: a green obtained that way is the
+threshold, denominator, definition, key, `MATCH_TOL`, scorer or test to reach the goal: a green obtained that way is the
 worst result. When the evidence says the remaining plan cannot reach the goal, do not continue it: name the rows that
 cannot produce a result (to park), and propose a new route to the same goal. Or say that no honest route exists
 inside the caps, which is the Owner's question.
@@ -40,7 +40,7 @@ DO, IN ORDER:
    the missing fact, the general mechanism (never fixture- or case-specific), cost, risk, rows and tier. A miss that
    cannot move honestly is a carry, said plainly. For the rows the old plan still holds, say for each whether it can
    still produce a result on the proposed route. Those that cannot are parked, not run.
-4. ASK THE OWNER, ONE BATCH (your question tool; ≤ 4 questions per call, ≤ 2 calls). One decision brief per question: plain issue,
+4. ASK THE OWNER, ONE BATCH (your question tool; ≤ 4 questions per call, ≤ 2 calls). decision brief per question: plain issue,
    impact, 2–4 options with risk and cost, recommended option first. Include every decision the planner would
    otherwise need. Record questions and answers verbatim in `review/ANSWERS.md`.
 5. WRITE `review/BRIEF.md`:

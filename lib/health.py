@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Executor health (v3): a circuit breaker per executor, probes, remedies.
 
-Why: when a CLI starts failing, windows die within seconds of dispatch and every
-one used to be retiered to the top tier, one row at a time — the cause was the CLI,
-not the rows. A whole tier could be silently lost while rows kept being charged.
+Why: on a production rig (2026-10-16 → 18) 11 windows died within seconds of dispatch and
+every one was retiered to Opus, one row at a time — the cause was the CLI (OpenCode
+dropped `-m`; later its background service wedged), not the rows. 5 of 5 OpenCode
+dispatches after one afternoon died, so the cheap tier was silently lost all weekend.
 
 Rules:
 

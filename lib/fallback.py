@@ -239,7 +239,41 @@ def problems(cfg) -> Tuple[List[str], List[str]]:
             raise ValueError
     except (TypeError, ValueError):
         errs.append("executors.limit_confirm_secs: must be a number >= 0")
+    warns += banner_gaps(cfg)
     return errs, warns
+
+
+def known_banners(cfg, x: str) -> List[str]:
+    """Usage-limit banners executor x's adapter is known to print: lib/adapters/<adapter>.limits, one verbatim line
+    each ('#' lines are comments). None known -> []."""
+    f = Path(__file__).resolve().parent / "adapters" / f"{cfg.adapter(x)}.limits"
+    try:
+        return [ln.strip() for ln in f.read_text().splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    except OSError:
+        return []
+
+
+def banner_gaps(cfg) -> List[str]:
+    """one warning per executor that has queued rows and whose limit patterns miss a banner its adapter is
+    known to print (such a pane is never seen as limited: it is nudged, blocked and parked instead)."""
+    try:
+        import ready
+        q = ready.queued(cfg)
+    except Exception:
+        return []
+    out = []
+    for x in sorted(q):
+        known = known_banners(cfg, x)
+        if not known:
+            continue
+        pats = patterns(cfg, x)
+        miss = [b for b in known if not any(p.search(b) for p in pats)]
+        if miss:
+            out.append(f"executors.limit_patterns: '{x}' has {len(q[x])} queued row(s) and its patterns miss "
+                       f"{len(miss)} of {len(known)} known {cfg.adapter(x)} usage-limit banner(s) "
+                       f"(lib/adapters/{cfg.adapter(x)}.limits), e.g. {miss[0][:60]!r}: such a pane is nudged, "
+                       f"not waited on")
+    return out
 
 
 # -- state ---------------------------------------------------------------------------------------
@@ -420,7 +454,7 @@ def _kill_window(rig, sid: str, d: Dict[str, Any]) -> None:
     import tmuxio
     w = tmuxio.windows(rig.session).get(sid)
     if w and w["alive"] and w.ident == d.get("ident"):
-        tmuxio.kill(rig.session, w["wid"])
+        tmuxio.kill(rig.session, w["wid"], state=rig.cfg.state)
 
 
 def engage(rig, x: str, why: str, by: str = "engine", manual: bool = False) -> Optional[Dict[str, Any]]:

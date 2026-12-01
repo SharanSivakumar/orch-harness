@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """`orch preflight` — review a round's PLANs BEFORE a single row is dispatched.
 
-Retrospectives of long-running rigs found block-sheet stops caused by plan
-defects that only surfaced at run time (sequencing gaps, wrong pins, exits a row
-could not honestly reach), and others caused by tools keyed to one round's id
-prefix. Each cost a dispatch and an unblocker. This catches the mechanical half before dispatch and hands the
+One rig's audit counted ~20 block-sheet stops that were plan defects found only at
+run time (sequencing gaps, wrong pins, exits a row could not honestly reach) and
+~12 caused by tools keyed to one round's id prefix. Each cost a dispatch and an
+unblocker. This catches the mechanical half before dispatch and hands the
 judgment half to a plan-review session.
 
   orch preflight [--round <tag> | <ids…> | --pending]   static checks (always)

@@ -93,6 +93,45 @@ def parent_of(sid: str) -> str:
     return ""
 
 
+_SPIN = re.compile(r"[\d\u2800-\u28ff\u00b7\u2022\u2726-\u273f\u25cb-\u25d3\u25ef*.]+")
+
+
+def limit_resume_due(sid: str, last: int, ex: Dict[str, Any]) -> int:
+    """When a rate-limited session gets its next resume nudge: `last` + executors.limit_resume_secs (default 900)
+    + a per-session offset in [0, executors.limit_resume_jitter_secs] (default 0). The offset is a hash of the session
+    id and its last nudge time, so sessions limited in the same minute spread their retries instead of re-hitting a
+    shared rate cap together, and one session's offset changes every cycle. Pure: no clock, no random state."""
+    import zlib
+    base = int(ex.get("limit_resume_secs", 900) or 900)
+    jit = max(0, int(ex.get("limit_resume_jitter_secs", 0) or 0))
+    off = zlib.crc32(f"{sid}:{last}".encode()) % (jit + 1) if jit else 0
+    return int(last) + base + off
+
+
+def pane_sig(tail: List[str]) -> str:
+    """A pane's text with digits, braille/star spinner glyphs and dots removed: a ticking status timer
+    ("Reading ... 50m20s", "Brewed for 43s") leaves it unchanged, real output changes it."""
+    return hashlib.sha1("\n".join(_SPIN.sub("", ln).rstrip() for ln in tail).encode()).hexdigest()
+
+
+def content_idle(seen: Dict[str, Tuple[str, float]], sid: str, tail: List[str], now: float) -> float:
+    """Seconds since `sid`'s pane text (pane_sig) last changed; 0 on first sight or on a change."""
+    sig = pane_sig(tail)
+    prev = seen.get(sid)
+    if prev is None or prev[0] != sig:
+        seen[sid] = (sig, now)
+        return 0.0
+    return now - prev[1]
+
+
+def lane_rank(cfg: Config):
+    """scheduler.lane_priority -> lane -> rank (0 first). Listed lanes in list order, every other lane after them;
+    an empty list ranks every lane 0, so the sort is today's (prio, lanes.order, queue order)."""
+    lst = [str(x) for x in ((cfg.data.get("scheduler") or {}).get("lane_priority") or []) if str(x)]
+    pos = {l: i for i, l in reversed(list(enumerate(lst)))}
+    return lambda lane: pos.get(lane, len(lst))
+
+
 def mem_available_mb() -> int:
     try:
         for line in open("/proc/meminfo"):
@@ -316,7 +355,7 @@ class Rig:
         if w and w["alive"]:
             return False, f"a live window named '{sid}' already exists (orphan or running) — not dispatching a second session"
         if w and not w["alive"]:
-            tmuxio.kill(self.session, w["wid"])
+            tmuxio.kill(self.session, w["wid"], state=self.cfg.state)
         (self.cfg.state / f"{sid}.exit").unlink(missing_ok=True)
         tmuxio.ensure_session(self.session, str(self.cfg.root))
         ident = tmuxio.new_window(self.session, sid, str(self.cfg.root),
@@ -331,7 +370,7 @@ class Rig:
         import capability
         capability.register(self.cfg, sid, kind, ident)      # the pane is that session, ORCH_ROW or not
         if executor in (self.cfg.data["executors"].get("paste_kick") or []):
-            threading.Thread(target=self.paste_kick, args=(sid, lane), daemon=True).start()
+            threading.Thread(target=self.paste_kick, args=(sid, lane, executor), daemon=True).start()
         try:
             import health
             health.Health(self).on_dispatch(executor, sid)
@@ -339,10 +378,22 @@ class Rig:
             pass
         return True, ident
 
-    def paste_kick(self, sid: str, lane: str) -> None:
-        """TUIs that take a pasted prompt: paste prompts/<id>.kick.txt once the input prompt is ready."""
+    def paste_kick(self, sid: str, lane: str, executor: str = "") -> None:
+        """TUIs that take a pasted prompt: paste prompts/<id>.kick.txt once the input prompt is ready.
+
+        The ready marker is the executor's own `executors.paste_ready.<executor>` regex (a TUI's
+        footer or placeholder differs per TUI — OpenCode's own is its model footer), falling back to the
+        generic prompt line. A variant is covered by its base's entry (Config.pick / keys_for)."""
         kick = self.cfg.prompts / f"{sid}.kick.txt"
-        ready = re.compile(r"Type your message|>\s*$")
+        pattern = (self.cfg.pick(self.cfg.data["executors"].get("paste_ready") or {}, executor)
+                   or r"Type your message|>\s*$")
+        try:
+            ready = re.compile(pattern)
+        except re.error as e:      # a config typo must not leave the row waiting silently
+            self.log(lane, f"{sid} kick paste FAILED — executors.paste_ready.{executor} is not a valid regex ({e})")
+            self.notify("normal", f"{self.cfg.name}: {sid} kick paste failed",
+                        f"executors.paste_ready.{executor} is not a valid regex; paste prompts/{sid}.kick.txt by hand.")
+            return
         for _ in range(45):
             time.sleep(2)
             text = tmuxio.capture(self.session, sid, 40)
@@ -486,6 +537,7 @@ class Engine(Rig):
         self.started = time.time()
         import health
         self.health = health.Health(self)
+        self._pane_seen: Dict[str, Tuple[str, float]] = {}   # sid -> (pane_sig, since): content idle (3b)
         self.steward_wants: set = set()     # executors a waiting Steward session needs first
         self.framework_sha = framework_head()
         self._last_update_check = time.time()
@@ -585,7 +637,7 @@ class Engine(Rig):
 
     def tick(self) -> None:
         self.reload_if_changed()
-        for phase in (self.poll_jobs, self.monitor, self.judge_claims, self.rearm_requests, self.row_requests,
+        for phase in (self.poll_jobs, self.handover_requests, self.monitor, self.judge_claims, self.rearm_requests, self.row_requests,
                       self.queue_watch, self.owner_answers, self.owner_reverts,
                       self.fallback_tick, self.health_tick, self.course_loop_tick, self.steward_tick, self.spend_tick, self.phase_tick, self.schedule,
                       self.reap, self.lane_completion, self.periodic_checks, self.flush_pages,
@@ -620,6 +672,12 @@ class Engine(Rig):
             return
         subprocess.Popen([sys.executable, str(LIB / "telegram_bot.py"), "flush"], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, env=dict(os.environ, ORCH_INSTANCE=str(self.cfg.instance)))
+
+    def handover_requests(self) -> None:
+        """A long row's session asked for a fresh one (`orch handover`, lib/handover.py): close it, requeue
+        uncharged. Runs before the monitor, so a window that closed by itself after asking is not read as dead."""
+        import handover
+        handover.consume(self)
 
     def rearm_requests(self) -> None:
         """Rows with rearm= on their queue line ask; the engine resets (lib/rearm.py)."""
@@ -668,7 +726,7 @@ class Engine(Rig):
                       f"{time.strftime('%F %T', time.localtime(float(rec.get('epoch', time.time()))))} to this row's page "
                       f"(the row folder's PAGE.txt and the decision brief in its PROGRESS). You are the answer session, not an "
                       f"analyst: (1) record a RULED ledger entry '({owner}, via Telegram, answer {letter})' with "
-                      f"`orch gd next --reserve`, quoting option {letter} as the page and the decision brief state it; (2) apply exactly "
+                      f"`orch gd next --reserve`, quoting option {letter} as the page and decision brief state it; (2) apply exactly "
                       f"what option {letter} says, as a dated amendment to the row's PLAN (Rulings line updated); (3) never "
                       f"cross a hard stop the answer does not itself release; (4) RESOLVED re-dispatches the row. If "
                       f"option {letter} is ambiguous or needs a choice it does not make, write a new PAGE.txt and ESCALATE.")
@@ -729,6 +787,18 @@ class Engine(Rig):
                 self.st.engine_log(f"round executor policy for lane {lane} unreadable ({type(e).__name__}: {e}) — "
                                    f"the rig's executors: apply")
             return dict(self.cfg.data["executors"], round_max_parallel={}, round="")
+
+    def lane_section(self, lane: str, name: str) -> Dict[str, Any]:
+        """The rig's `idle:` / `blocked:` / `handover:` block with the lane's round's overrides (lib/rounds.py,
+        round_section). An unreadable round file leaves the rig's block in force."""
+        import rounds
+        try:
+            return rounds.round_section(self.cfg, lane, name)
+        except Exception as e:
+            if self.st.once(f"lane-section-error-{name}-{lane}-{type(e).__name__}"):
+                self.st.engine_log(f"round {name}: policy for lane {lane} unreadable ({type(e).__name__}: {e}) — "
+                                   f"the rig's {name}: applies")
+            return dict(self.cfg.data.get(name) or {})
 
     def steward_tick(self) -> None:
         import steward
@@ -839,15 +909,20 @@ class Engine(Rig):
     def monitor(self) -> None:
         wins = tmuxio.windows(self.session)
         rows, by_id = load_rows(self.cfg)
-        idle_cfg = self.cfg.data.get("idle") or {}
         now = time.time()
         for sid, d in self.inflight().items():
             kind = kind_of(sid)
             lane = d.get("lane", "")
+            idle_cfg = self.lane_section(lane, "idle")      # the rig's idle:, with the lane's round's keys (v4)
             v, summary, _ = self.st.status(sid)
             if v != "NONE":
                 if v == "CLOSED" and kind == "row" and sid in by_id and self.outcome_crosscheck_wait(by_id[sid]):
                     continue   # the session may still print its closing line's outcome: keep it open a moment
+                w = wins.get(sid)
+                if not (w and w["alive"]):
+                    # the session wrote its claim and its window is already gone: a listed executor's leftover
+                    # helpers (OpenCode's `serve` leads its own session) have no window left to end them later
+                    tmuxio.kill_if_listed(self.session, sid, state=self.cfg.state)
                 self.close_session(sid, f"claim {v}")
                 continue
             if d.get("executor") == "manual":
@@ -865,6 +940,10 @@ class Engine(Rig):
                 if v != "NONE":
                     self.close_session(sid, f"claim {v}")
                     continue
+                if kind == "row":
+                    import handover
+                    if handover.handle(self, sid, window_gone=True):   # it asked, then exited before this tick
+                        continue
                 rc, exited = self.exit_record(sid, d)
                 if not exited and self.interrupted(d):
                     self.on_interrupted(sid, kind, d)
@@ -876,7 +955,7 @@ class Engine(Rig):
             idle = now - (w["activity"] or now)
             # 0. health: a login prompt is infra (the Owner's), a survivor closes a half-open breaker
             if self.health.auth_check(sid, d, tail):
-                tmuxio.kill(self.session, w["wid"])
+                tmuxio.kill(self.session, w["wid"], state=self.cfg.state)
                 self.on_interrupted(sid, kind, d, why="its CLI asked for a login (executor breaker open, kind auth)")
                 continue
             if now - float(d.get("epoch", now)) > float((self.cfg.data.get("health") or {}).get("fast_death_secs", 60)):
@@ -901,7 +980,15 @@ class Engine(Rig):
             na = int(idle_cfg.get("nudge_after", 0) or 0)
             if na and idle > na and not held:
                 self.idle_nudge(sid, kind, d, by_id, idle, int(idle_cfg.get("max_nudges", 2)),
-                                int(idle_cfg.get("block_after", 0) or 0))
+                                int(idle_cfg.get("block_after", 0) or 0), na)
+            # 3b. a pane whose only change is a ticking timer (a silent subagent or tool wait): nudge only, never
+            #     block or kill — tmux activity alone never reaches 3 there (a wedge seen in a production rig)
+            elif kind == "row" and not held:
+                ca = int(idle_cfg.get("content_nudge_after", na) or 0)
+                cidle = content_idle(self._pane_seen, sid, tail, now)
+                if ca and cidle > ca:
+                    self.content_nudge(sid, d, cidle, ca, int(idle_cfg.get("content_max_nudges", 3) or 0),
+                                       idle_cfg.get("content_nudge_text") or "")
             # 4. wall-clock budget
             if kind == "row":
                 row = by_id.get(sid)
@@ -969,22 +1056,44 @@ class Engine(Rig):
         if not last:
             self.st.write_int(f"{sid}.limited", now)
             self.st.event(parent_of(sid) or sid, "limit", session=sid, executor=d.get("executor"))
+            base = int(ex.get("limit_resume_secs", 900) or 900)
             self.notify("normal", f"{self.cfg.name}: {sid} hit a usage limit",
-                        "It is nudged to continue every 15 min until the limit lifts; never retiered or killed.")
+                        f"It is nudged to continue every {base // 60} min (plus its own jitter) until the limit lifts; "
+                        "never retiered or killed.")
             return True
-        if now - last > 900 and nudge:
+        if now >= limit_resume_due(sid, last, ex) and nudge:
             resume = self.cfg.pick(ex.get("limit_resume_text") or {}, d.get("executor", ""), "continue")
             tmuxio.send_text(self.session, sid, resume)
             self.st.write_int(f"{sid}.limited", now)
             self.log(d.get("lane", ""), f"{sid} usage-limit banner — resume nudge sent")
         return True
 
+    def content_nudge(self, sid: str, d: Dict[str, Any], cidle: float, every: int, max_n: int,
+                      text: str = "") -> None:
+        """Nudge a row whose pane text has not changed for `every` s (timer digits ignored); at most `max_n`
+        times per dispatch, `every` s apart. Never blocks, kills or retiers."""
+        key = f"{sid}.content_nudges.{d.get('epoch', '')}"
+        n = self.st.read_int(key, 0)
+        last = float(self.st.read_int(f"{sid}.content_last", 0))
+        now = time.time()
+        if n >= max_n or now - last <= every:
+            return
+        text = (text or
+                "continue. Your pane has shown no new output for a while. If you are waiting on a subagent, background "
+                "task or command that has gone silent, check its status now; if it is dead, stop waiting, do that step "
+                "yourself and proceed to your close.")
+        if tmuxio.send_text(self.session, sid, text):
+            self.st.write_int(key, n + 1)
+            self.st.write_int(f"{sid}.content_last", int(now))
+            self.st.event(parent_of(sid) or sid, "content_nudge", session=sid, n=n + 1, idle=int(cidle))
+            self.log(d.get("lane", ""), f"{sid} pane unchanged {int(cidle)}s (timer only) — continue nudge {n + 1}/{max_n} sent")
+
     def idle_nudge(self, sid: str, kind: str, d: Dict[str, Any], by_id: Dict[str, QRow],
-                   idle: float, max_n: int, block_after: int) -> None:
+                   idle: float, max_n: int, block_after: int, every: int = 0) -> None:
         n = self.st.read_int(f"{sid}.idle_nudges", 0)
         last = float(self.st.read_int(f"{sid}.idle_last", 0))
         now = time.time()
-        if n < max_n and now - last > (self.cfg.data["idle"].get("nudge_after", 1200)):
+        if n < max_n and now - last > (every or self.cfg.data["idle"].get("nudge_after", 1200)):
             row = by_id.get(parent_of(sid) or sid)
             text = te.nudge_text(self.cfg, sid, kind, d.get("lane", ""), d.get("executor", ""),
                                  row.plan if row else "")
@@ -998,7 +1107,7 @@ class Engine(Rig):
         if n >= max_n and block_after and now - last > block_after:
             w = tmuxio.windows(self.session).get(sid)
             if w and w.ident == d.get("ident"):
-                tmuxio.kill(self.session, w["wid"])   # its resources are released below: the work must stop too
+                tmuxio.kill(self.session, w["wid"], state=self.cfg.state)   # its resources are released below: the work must stop too
             if kind == "row":
                 self.st.write_status(sid, "BLOCKED", f"idle without a claim after {n} nudges (idle {int(idle)}s)")
             else:
@@ -1015,7 +1124,7 @@ class Engine(Rig):
         if (self.cfg.data.get("scheduler") or {}).get("timeout_action") == "block":
             w = tmuxio.windows(self.session).get(sid)
             if w and w.ident == d.get("ident"):
-                tmuxio.kill(self.session, w["wid"])
+                tmuxio.kill(self.session, w["wid"], state=self.cfg.state)
             self.st.write_status(sid, "BLOCKED", detail)
             self.close_session(sid, "timeout")
         self.notify("normal", f"{self.cfg.name}: {sid} over its time budget", detail)
@@ -1077,6 +1186,9 @@ class Engine(Rig):
                 gone: bool = False) -> None:
         lane = d.get("lane", "")
         x = d.get("executor", "")
+        # the window died or vanished: end a listed executor's leftovers by pid now, before any re-dispatch. For a
+        # row not listed in executors.kill_by_pid this is a no-op (its launch record says kill=false).
+        tmuxio.kill_if_listed(self.session, sid, state=self.cfg.state)
         if kind == "row" and self.parked(sid):
             # parked while it ran (the Owner then closed its window, or it ended by itself): the death is
             # recorded and the row stays parked — no retier, no halt, no page, no infra count
@@ -1166,6 +1278,7 @@ class Engine(Rig):
         lane = row.lane if row else ""
         self.st.event(rid, "halt", phase=phase, detail=why)
         self.log(lane, f"HALTED {rid}: {why}")
+        tmuxio.kill_if_listed(self.session, rid, state=self.cfg.state)   # a listed executor's processes end
         self.notify("critical", f"{self.cfg.name} — {rid} HALTED ({phase})", self.page_body(rid, row, why),
                     row=rid)
         self.hook("on_halt", row=rid, phase=phase, why=why)
@@ -1449,11 +1562,24 @@ class Engine(Rig):
         self.notify("normal", f"{self.cfg.name}: {row.id} rejected by review — re-dispatching", f"{summary} ({rel})")
 
     # -- blocked rows and unblockers -------------------------------------------
+    def halt_blocked(self, row: QRow, why: str) -> None:
+        """A BLOCKED row nobody may take over: halt and page (blocked.action: halt, the default), or park it for
+        the lane's lead with a normal notification (blocked.action: park; per round in round.yaml `blocked:`)."""
+        act = str(self.lane_section(row.lane, "blocked").get("action", "halt") or "halt")
+        if act != "park":
+            self.halt(row.id, row, "blocked", why)
+            return
+        import steward
+        if steward.park(self, row.id, why, by="engine:blocked.action=park"):
+            self.st.event(row.id, "blocked_parked", detail=why[:300])
+            self.notify("normal", f"{self.cfg.name}: {row.id} BLOCKED — parked for the lane lead",
+                        f"{why[:300]} · inspect, then: orch unpark {row.id}", row=row.id)
+
     def on_blocked(self, row: QRow, executor: str, reason: str) -> None:
         if not self.unblock_eligible(executor) or self.st.has(f"{row.id}.retiered"):
             why = ("retiered row blocked again" if self.st.has(f"{row.id}.retiered")
                    else f"{executor} rows are not auto-unblocked")
-            self.halt(row.id, row, "blocked", f"BLOCKED — {reason} ({why}; see BLOCK_SHEET.md)")
+            self.halt_blocked(row, f"BLOCKED — {reason} ({why}; see BLOCK_SHEET.md)")
             return
         n = self.st.read_int(f"{row.id}.unblock_n", 0) + 1
         mx = int(self.cfg.data["executors"]["max_unblock_attempts"])
@@ -1463,8 +1589,8 @@ class Engine(Rig):
                 return
             target = self.exec_policy(row.lane)["retier_on_max_unblock"]     # the round's, else the rig's
             if not self.cfg.decides(target):
-                self.halt(row.id, row, "blocked", f"BLOCKED — {reason} (max unblock; retier target {target} is a "
-                                                  f"junior tier, so nobody may take the row over; see BLOCK_SHEET.md)")
+                self.halt_blocked(row, f"BLOCKED — {reason} (max unblock; retier target {target} is a "
+                                       f"junior tier, so nobody may take the row over; see BLOCK_SHEET.md)")
                 return
             self.ctl(f"EXECUTOR_{row.id}").write_text(f"{target}\n")
             self.st.touch(f"{row.id}.retiered")
@@ -1526,7 +1652,7 @@ class Engine(Rig):
                 self.st.event(row.id, "held_parked", detail=f"{ub} RESOLVED — not re-dispatched: the row is parked")
                 self.log(row.lane, f"{row.id}: {ub} RESOLVED — NOT re-dispatched: the row is parked")
                 return
-            tmuxio.kill(self.session, row.id)
+            tmuxio.kill(self.session, row.id, state=self.cfg.state)
             self.st.set_aside(row.id, f"blocked{n}")
             if not self.requeue(row.id, {"phase": "retry", "status_mtime": 0, "why": f"{ub} RESOLVED: {summary}"},
                                 row.lane, f"{ub} RESOLVED"):
@@ -1593,6 +1719,17 @@ class Engine(Rig):
                     self.notify("normal", f"{self.cfg.name}: {label} {sid} {v}", summary)
 
     # -- scheduling -----------------------------------------------------------
+    def executor_ready(self, executor: str) -> Tuple[bool, str]:
+        """lib/ready.py: (ready, cause). An adapter without a readiness probe is ready (today's path); a
+        failure inside the check itself is logged once and keeps today's path too."""
+        try:
+            import ready
+            return ready.check(self, executor)
+        except Exception as e:
+            if self.st.once(f"ready-check-{type(e).__name__}"):
+                self.st.engine_log(f"ready: the readiness check failed ({type(e).__name__}: {e}) — dispatching as before")
+            return True, ""
+
     def capacity_ok(self, executor: str, steward: bool = False, row: str = "") -> Tuple[bool, str]:
         s = self.cfg.data.get("scheduler") or {}
         blk, why = self.health.blocked(executor)
@@ -1683,7 +1820,7 @@ class Engine(Rig):
             if w and w["alive"]:
                 d = self.st.dispatch(r.id)
                 if d.get("ident") == w.ident and not d.get("open"):
-                    tmuxio.kill(self.session, w["wid"])   # our own finished session: clear it for the retry
+                    tmuxio.kill(self.session, w["wid"], state=self.cfg.state)   # our own finished session: clear it for the retry
                 else:
                     notes[r.id] = "a live window wears this row's name (orphan) — close it or orch adopt"
                     continue
@@ -1720,7 +1857,8 @@ class Engine(Rig):
                     notes[r.id] = pf
                     continue
             ready.append(r)
-        ready.sort(key=lambda r: (-r.prio, order.get(r.lane, 999), r.index))
+        rank = lane_rank(self.cfg)                # scheduler.lane_priority (v4): [] = every lane ranks 0
+        ready.sort(key=lambda r: (rank(r.lane), -r.prio, order.get(r.lane, 999), r.index))
         for r in ready:
             x, prob = self.resolve_exec(r)
             if prob:
@@ -1738,6 +1876,12 @@ class Engine(Rig):
                     notes[r.id] = blk
                     continue
             if x != "manual":
+                ok, why = self.executor_ready(x)      # never dispatch onto an executor that cannot run the row
+                if not ok:
+                    notes[r.id] = f"READY — executor {x} not ready: {why}"
+                    if self.st.once(f"notready-{x}-{r.id}-{hashlib.sha1(why.encode()).hexdigest()[:10]}"):
+                        self.st.event(r.id, "held_not_ready", executor=x, cause=why[:200])
+                    continue
                 ok, why = self.capacity_ok(x, row=r.id)
                 if not ok:
                     notes[r.id] = f"READY — {why}"
@@ -1773,7 +1917,7 @@ class Engine(Rig):
         return bool(d.get("open"))
 
     def gate_probe_ok(self, row: QRow) -> bool:
-        """gate_probes.tsv (v1): run asynchronously; dispatch only on a recorded pass
+        """gate_probes.tsv: run asynchronously; dispatch only on a recorded pass
         for the current plan."""
         f = self.cfg.instance / "gate_probes.tsv"
         if not f.is_file():
@@ -1826,7 +1970,7 @@ class Engine(Rig):
             d = self.st.dispatch(name)
             if not w["alive"]:
                 if name not in live and now - float(d.get("ended_epoch", 0) or 0) > 30:
-                    tmuxio.kill(self.session, w["wid"])
+                    tmuxio.kill(self.session, w["wid"], state=self.cfg.state)
                 continue
             if name in live or not d:
                 continue
@@ -1837,10 +1981,10 @@ class Engine(Rig):
             ph = self.st.phase(name) if kind == "row" else ""
             if kind != "row" or ph in ("reviewing", "accepted", "verifying", "retry"):
                 if ended and now - ended > grace:
-                    if tmuxio.kill(self.session, w["wid"]):
+                    if tmuxio.kill(self.session, w["wid"], state=self.cfg.state):
                         self.st.event(parent_of(name) or name, "reap", session=name)
             elif ph in HALTED_PHASES and hgrace and ended and now - ended > hgrace:
-                if tmuxio.kill(self.session, w["wid"]):
+                if tmuxio.kill(self.session, w["wid"], state=self.cfg.state):
                     self.st.event(name, "reap", session=name, halted=True)
 
     # -- after accept: progress signal, goal ------------------------------------
@@ -1869,9 +2013,12 @@ class Engine(Rig):
             self.run_metric(row, g)
 
     def run_metric(self, row: QRow, g: Dict[str, Any]) -> None:
+        """One metric job at a time; an accept that lands while one runs waits in a FIFO line
+        (state/metric.pending, one `<row>|<lane>` per line), so a burst of accepts gives one scoreboard line each."""
         key = f"metric:{row.id}|{row.lane}"
         if any(k.startswith("metric:") for k in self.jobs):
-            self.st.touch("metric.pending", f"{row.id}|{row.lane}\n")
+            with open(self.cfg.state / "metric.pending", "a") as f:
+                f.write(f"{row.id}|{row.lane}\n")
             return
         self.start_job(key, ["bash", "-c", g["metric_cmd"]], self.cfg.state / "metric.out")
 
@@ -1883,16 +2030,22 @@ class Engine(Rig):
                                self)
         except Exception:
             self.st.engine_log(f"metric record failed:\n{traceback.format_exc()}")
-        if self.st.has("metric.pending"):
-            nxt = (self.cfg.state / "metric.pending").read_text().strip()
-            self.st.rm("metric.pending")
-            r2, _, l2 = nxt.partition("|")
+        pend = self.cfg.state / "metric.pending"
+        if pend.is_file():
+            todo = [x.strip() for x in pend.read_text().splitlines() if x.strip()]
             rows, by_id = load_rows(self.cfg)
-            if r2 in by_id:
-                import rounds as rmod
-                g = rmod.goal_for_lane(self.cfg, l2)
-                if g:
+            import rounds as rmod
+            while todo:
+                r2, _, l2 = todo.pop(0).partition("|")
+                g = rmod.goal_for_lane(self.cfg, l2) if r2 in by_id else None
+                if g and g.get("metric_cmd"):
+                    if todo:
+                        pend.write_text("".join(f"{x}\n" for x in todo))
+                    else:
+                        pend.unlink(missing_ok=True)
                     self.run_metric(by_id[r2], g)
+                    return
+            pend.unlink(missing_ok=True)
 
     # -- lanes complete, periodic checks ----------------------------------------
     def lane_completion(self) -> None:

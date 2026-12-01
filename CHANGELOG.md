@@ -4,6 +4,50 @@ All notable changes to `orch-harness`. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.1.0 — 2026-12-01
+
+Operator surfaces, quieter pages, and sturdier sessions. Every addition is off or
+neutral by default; existing `orch.yaml` files load unchanged.
+
+### Added
+
+- **Monitor**: a boxed, read-only status view that fills the terminal (running
+  rows with lane, state, executor, model, uptime, idle time, attempt and leases;
+  needs-you, held-up, phases, schedule, mail and a SESSIONS panel). No default
+  sessions: without a `monitor:` block the panel says none are configured.
+- **Short digest and quiet mode** (`digest.max_chars`, `digest.quiet`,
+  `digest.heartbeat`): a one-line `OK` / `TUNE IN` verdict on the phone, the full
+  digest still written to disk, an immediate message only when the reasons change.
+- **Mail** (`orch mail`): one-line messages between rig sessions by file, with a
+  blocking wait and an optional doorbell. `orch handover <id> "why"` lets a long
+  row ask to be requeued uncharged.
+- **Lane policy**: `scheduler.lane_priority` orders dispatch and the lease queue;
+  a round's `idle:` and `blocked:` keys overlay the rig's blocks for that round.
+- **Leases**: waiters are served in order (a ticket queue per resource) and every
+  wait is logged.
+- **Executor readiness** (`lib/ready.py`): a row is dispatched only to an executor
+  that can run it; paste-kick executors (`executors.paste_kick`, `paste_ready`)
+  start plain and get the kick pasted once their ready marker shows.
+- **Session isolation**: a launched session cannot reach the rig's tmux server
+  through an inherited `$TMUX`; a rig may run on its own named server
+  (`project.tmux_socket`). `executors.kill_by_pid` stops OpenCode-shaped rows
+  whose processes detach, and spares a helper serving a client outside the row.
+- **Guard**: `guard.machine_written` lists protected files the rig's own tools
+  write; `orch guard note <path>` records them, refused inside every session.
+- **Engine**: a configurable rate-limit resume interval with per-session jitter
+  (`limit_resume_secs`, `limit_resume_jitter_secs`); a content-idle continue nudge
+  for panes whose only change is a ticking timer; the metric line keeps every
+  accept in a FIFO list instead of overwriting one pending trigger.
+- **Steward**: closed inbox items are marked `[DONE …]`; `orch steward inbox sync`
+  backfills older ones. `prompts.rulings: index` inlines one line per binding
+  ruling instead of its full text.
+
+### Fixed
+
+- `orch revert`: memfd seal constants fall back to their fixed Linux values when a
+  Python build omits them from `fcntl`.
+- A kind-filtered mail wait wakes past an older message of another kind.
+
 ## 2.0.0 — 2026-10-26
 
 The single-engine release. v1 ran one bash watcher per lane and trusted any

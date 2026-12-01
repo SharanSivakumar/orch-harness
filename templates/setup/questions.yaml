@@ -118,6 +118,24 @@
     - {id: off, label: Never, description: "Leave quiet sessions alone", set: {idle.nudge_after: 0}}
   recommended: nudge-block
 
+- id: handover
+  header: Hand-over
+  question: May a long row's session hand over to a fresh session on the same row (orch handover)?
+  why: A build that runs for hours degrades on CLI compaction; a planned hand-over (and a reboot) restarts it uncharged, told to read its state file first.
+  options:
+    - {id: allow, label: "Yes, state file STATE.md", description: "Up to 6 hand-overs per row; the next session reads STATE.md in the plan folder first (a round may override)", set: {handover.max: 6, handover.state_file: STATE.md}}
+    - {id: never, label: "No", description: "A session that ends is a dead window, as before", set: {handover.max: 0, handover.state_file: ""}}
+  recommended: never
+
+- id: blocked
+  header: Blocked row
+  question: When a BLOCKED row has nobody to take it over, should it halt and page, or park for its lane's lead?
+  why: halt pages the phone (critical); park leaves it for the lead with a normal notification (a round may override).
+  options:
+    - {id: halt, label: Halt and page, description: "You see every block at once", set: {blocked.action: halt}}
+    - {id: park, label: Park for the lead, description: "The lane lead reads it and unparks; no critical page", set: {blocked.action: park}}
+  recommended: halt
+
 - id: dead_window
   header: Dead window
   question: What should happen when a row's window dies without a claim?

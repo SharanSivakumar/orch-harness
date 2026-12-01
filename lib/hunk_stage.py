@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage only ONE row's hunks of a shared path.
+"""Stage only ONE row's hunks of a shared path (a ruling).
 
 A shared path (guard.shared_paths: DECISIONS.md, PLAN.md, LEDGER.md, the
 reports index …) is edited by every closing row. `git add <path>` stages the

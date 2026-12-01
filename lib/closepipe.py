@@ -3,7 +3,7 @@
 
 v1 ran its stop-line check only inside `orch done`; the watcher accepted any
 CLOSED a session wrote itself, and the auto-seal skipped the check too
-(a single judge). Here ONE function judges every claim, whichever path wrote
+(/). Here ONE function judges every claim, whichever path wrote
 it, and `orch done` calls the same function synchronously so an executor sees
 a refusal while it can still fix it.
 

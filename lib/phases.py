@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The phase fence (v3, drop D item 1): the rig runs only inside a phase the Owner opened.
 
-Opening a phase is the Owner's. No Steward, planner or row creates, opens or starts a
+Owner ruling: opening a phase is the Owner's. No Steward, planner or row creates, opens or starts a
 phase; at a phase's cap the phase rests and nothing new starts in it.
 
     <instance>/phases.yaml   the Owner's readable view (a protected path):
@@ -497,6 +497,59 @@ def row_cap(cfg, lane: str, row: Any = None) -> str:
 
 
 # -- caps ----------------------------------------------------------------------------------------
+def opened_at(ph: Dict[str, Any]) -> float:
+    """The epoch of the phase's latest open (`opened_epoch`, else the `opened` text); 0.0 when unknown."""
+    since = float(ph.get("opened_epoch") or 0)
+    if not since and ph.get("opened"):
+        try:
+            since = time.mktime(time.strptime(str(ph["opened"]), "%Y-%m-%d %H:%M:%S"))
+        except Exception:
+            since = 0.0
+    return since
+
+
+def days_used(since: float, now: float) -> float:
+    """Days since the latest open, as usage() reports them (and cap_reached() compares them)."""
+    return round((now - since) / 86400.0, 3) if since else 0.0
+
+
+def cap_limit(caps: Dict[str, Any], k: str) -> float:
+    """The value cap `k` is compared with: caps.days × DAYS_FACTOR for days, the cap itself otherwise."""
+    return float(caps[k]) * (DAYS_FACTOR if k == "days" else 1)
+
+
+def rest_at(ph: Dict[str, Any]) -> Optional[float]:
+    """The epoch (to the millisecond) from which the days cap holds by cap_reached()'s own test (days_used >=
+    cap_limit) — the engine rests an open phase at its first tick from then. None without a days cap or an open
+    time. days_used rounds to 3 places, so the moment may lie up to 43 s before since + limit × 1 day."""
+    caps = ph.get("caps") or {}
+    since = opened_at(ph)
+    if "days" not in caps or not since:
+        return None
+    lim = cap_limit(caps, "days")
+    lo, hi = since + lim * 86400.0 - 60.0, since + lim * 86400.0 + 60.0
+    while days_used(since, lo) >= lim:         # never, unless the rounding changes: widen until lo is before it
+        lo -= 3600.0
+    while hi - lo > 0.001:                     # the test is monotone in time: bisect on it
+        mid = (lo + hi) / 2
+        if days_used(since, mid) >= lim:
+            hi = mid
+        else:
+            lo = mid
+    return hi
+
+
+def usage_text(caps: Dict[str, Any], u: Dict[str, Any]) -> str:
+    """'days 0.5/4.5, rows 3/40' — each cap's use against its limit; 'no caps' without caps."""
+    return ", ".join(f"{k} {u[k]:g}/{cap_limit(caps, k):g}" for k in CAP_KEYS if k in caps) or "no caps"
+
+
+def history(cfg) -> List[Dict[str, Any]]:
+    """The record's write history, oldest first ({ts, by, what}); [] without a record."""
+    h = _record(cfg).get("history") or []
+    return [x for x in h if isinstance(x, dict)]
+
+
 def usage(cfg, pid: str, ph: Dict[str, Any], now: Optional[float] = None, f: Optional[Fence] = None) -> Dict[str, Any]:
     """{rows: started rows, rulings: Steward rulings since the latest open, days: since the latest open, loops,
     replans}."""
@@ -504,12 +557,7 @@ def usage(cfg, pid: str, ph: Dict[str, Any], now: Optional[float] = None, f: Opt
     now = time.time() if now is None else now
     st = Store(cfg.state)
     started = rows_started(cfg, pid, ph, st, f)
-    since = float(ph.get("opened_epoch") or 0)
-    if not since and ph.get("opened"):
-        try:
-            since = time.mktime(time.strptime(str(ph["opened"]), "%Y-%m-%d %H:%M:%S"))
-        except Exception:
-            since = 0.0
+    since = opened_at(ph)
     n_rul = 0
     try:
         for line in (cfg.state / "steward" / "rulings.jsonl").read_text().splitlines():
@@ -520,8 +568,7 @@ def usage(cfg, pid: str, ph: Dict[str, Any], now: Optional[float] = None, f: Opt
                 continue
     except FileNotFoundError:
         pass
-    days = (now - since) / 86400.0 if since else 0.0
-    return {"rows": started, "rulings": n_rul, "days": round(days, 3), "loops": int(ph.get("loops", 0) or 0),
+    return {"rows": started, "rulings": n_rul, "days": days_used(since, now), "loops": int(ph.get("loops", 0) or 0),
             "replans": int(ph.get("replans", 0) or 0)}
 
 
@@ -534,7 +581,7 @@ def cap_reached(cfg, pid: str, ph: Dict[str, Any], now: Optional[float] = None, 
     for k in CAP_KEYS:
         if k not in caps:
             continue
-        lim = float(caps[k]) * (DAYS_FACTOR if k == "days" else 1)
+        lim = cap_limit(caps, k)
         # loops / replans: the cap counts loops allowed — the count reaches it when the last allowed loop STARTS, and
         # that loop must still run (its planner, round and rows); one more than the cap is a hand edit or a race
         if (u[k] > lim) if k in LOOP_COUNTERS else (u[k] >= lim):
@@ -772,9 +819,7 @@ def status_text(cfg) -> str:
         L.append(f"⚠ {t}")
     for pid, ph in f.phases.items():
         u = usage(cfg, pid, ph, f=f)
-        caps = ph.get("caps") or {}
-        use = ", ".join(f"{k} {u[k]:g}/{float(caps[k]) * (DAYS_FACTOR if k == 'days' else 1):g}" for k in CAP_KEYS
-                        if k in caps) or "no caps"
+        use = usage_text(ph.get("caps") or {}, u)
         L.append(f"  {pid:<8} {ph['state']:<6} {use} · rounds {', '.join(ph.get('rounds') or []) or '-'}"
                  f"{' · session loops on' if ph.get('session_loops') else ''}{_why_rest(ph)}")
     return "\n".join(L)

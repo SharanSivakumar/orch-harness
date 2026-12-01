@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The panel tier (v3 drop B): class P decisions are made by two sessions, never one.
 
-Class P: new constructs, frozen schema or vocabulary changes and ADRs. A single
+Owner ruling: new constructs, frozen schema or vocabulary changes and ADRs are class P. A single
 Steward session may not take them; it asks for the panel (`orch sw escalate-panel "why"`, then
 closes ESCALATE), or the engine opens an incident of class `panel` directly.
 
@@ -134,7 +134,7 @@ def end_window(rig, sid: str) -> None:
     d = rig.st.dispatch(sid)
     w = tmuxio.windows(rig.session).get(sid)
     if w is not None and d.get("ident") and getattr(w, "ident", None) == d.get("ident"):
-        tmuxio.kill(rig.session, w["wid"])
+        tmuxio.kill(rig.session, w["wid"], state=rig.cfg.state)
 
 
 def panel_sessions(inc: Dict[str, Any]) -> List[str]:

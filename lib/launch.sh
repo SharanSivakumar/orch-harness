@@ -37,6 +37,12 @@ eval "$_l"
 [[ -s $order ]] || fail "no work order at $order"
 [[ -x $ORCH_ADAPTER ]] || fail "no adapter $ORCH_ADAPTER for executor '$x'"
 cd "$ORCH_ROOT" || fail "cannot cd to $ORCH_ROOT"
+# the session starts without TMUX / TMUX_PANE (a bare `tmux kill-server` it runs can no longer reach the rig's
+# server through them) and without the rig's paging variables (project.session_env_strip). The framework's own tmux
+# calls inside the session (closing.sh, orch mail --ring) name the server through ORCH_TMUX_SOCKET, exported above.
+# shellcheck source=session_env.sh
+. "$LIB/session_env.sh" || fail "no $LIB/session_env.sh"
+orch_strip_session_env
 # v3: the CLI runs as a child so its own exit is recorded (state/<sid>.exit "<rc> <epoch>"). A window
 # killed from outside (tmux kill-window, a lost tmux server, a reboot) HUPs this shell first and leaves
 # no record — the engine tells "died by itself" (an infra suspect when fast) from "was killed".
@@ -46,11 +52,22 @@ cd "$ORCH_ROOT" || fail "cannot cd to $ORCH_ROOT"
 # stay, as in tmuxio.kill) gets SIGTERM, SIGKILL after a short grace, then exit 129 with no record.
 adapter_pid=
 export ORCH_LAUNCH_TAG="$sid.$$.$(date +%s%N)"   # finds the adapter's orphaned helpers by environment
+# an executor listed in executors.kill_by_pid (launch_env exports ORCH_KILL_BY_PID=1) has its processes
+# recorded (pid + start time + tag) so every end path can signal them by pid; a helper such as OpenCode's
+# `serve` leads its own session and would otherwise look like a job the row detached. Unlisted executors get a
+# record with kill=false, so tmuxio keeps today's path even when the row is retried on another executor.
+record_launch(){
+  [[ -n ${ORCH_INSTANCE:-} && -d $ORCH_INSTANCE/state ]] || return 0
+  local k=0
+  [[ ${ORCH_KILL_BY_PID:-0} == 1 ]] && k=1
+  python3 "$LIB/tmuxio.py" record "$ORCH_INSTANCE/state/$sid.launch" "$ORCH_LAUNCH_TAG" "$k" "$@" >/dev/null 2>&1 || true
+}
+record_launch "$$"
 stop_tree(){
   trap '' HUP TERM
   if [[ -n $adapter_pid ]]; then
     ( trap - TERM; trap '' HUP; exec python3 "$LIB/tmuxio.py" killtree "$adapter_pid" "${ORCH_KILL_GRACE:-5}" \
-        "$ORCH_LAUNCH_TAG" ) >/dev/null 2>&1
+        "$ORCH_LAUNCH_TAG" "${ORCH_KILL_BY_PID:-0}" ) >/dev/null 2>&1
   fi
   exit 129
 }
@@ -58,6 +75,7 @@ trap stop_tree HUP TERM
 exec 3<&0
 ( trap - INT QUIT; exec "$ORCH_ADAPTER" "$sid" "${ORCH_ADAPTER_X:-$x}" "$order" ) <&3 &
 adapter_pid=$!
+record_launch "$$" "$adapter_pid"
 exec 3<&-
 wait "$adapter_pid"
 rc=$?

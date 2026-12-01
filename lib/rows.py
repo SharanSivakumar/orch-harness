@@ -21,6 +21,8 @@ Extras containing `=` are row metadata; every other extra is an allowlist path
     gate_kind=steward|owner|spend   who may release this row's gate (v3, lib/steward.py): `steward`
                      gates the Steward lane may approve; `owner` (the default, steward.default_gate_kind)
                      and `spend` gates only the Owner releases
+    state=<file>     the row's state file (relative to the plan's folder): a session that continues the row after a
+                     hand-over or an interruption is told to read it first (handover.state_file is the default)
     rearm=a,b,round  the row may ask the engine to reset rows a,b (`orch rearm <id>`) and, with
                      `round`, run `orch round new|add-lanes` and request `orch round start`
                      (lib/rearm.py; trusted only from the dispatch snapshot)
@@ -41,7 +43,8 @@ from typing import Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config_parser import Config  # noqa: E402
 
-META_KEYS = {"res", "review", "reviewer", "timeout", "prio", "accept", "preflight", "rearm", "gate_kind", "needs"}
+META_KEYS = {"res", "review", "reviewer", "timeout", "prio", "accept", "preflight", "rearm", "gate_kind", "needs",
+             "state"}
 
 
 @dataclass
@@ -108,6 +111,8 @@ def parse_line(line: str, lane: str, index: int, archived: bool = False) -> Opti
              index=index, archived=archived)
     if gate not in ("0", "1"):
         r.problems.append(f"gate column is '{gate}', must be 0 or 1")
+    if "state" in meta and (not meta["state"] or meta["state"].startswith("/") or ".." in Path(meta["state"]).parts):
+        r.problems.append(f"state={meta['state']} must be a path inside the row's plan folder (no leading /, no ..)")
     if "needs" in meta and not r.needs_go:
         r.problems.append(f"needs={meta['needs']} is not a known requirement (needs=go)")
     return r

@@ -206,6 +206,27 @@ generic default in which everything non-mechanical is a wall.
 - **human touches**: operator resets, assigns, approves, manual dispatches, round starts and
   parks/unparks with no Steward or re-arm author. The target is 0.
 
+**Short mode.** With `digest.max_chars` set (for example 300), the phone gets the
+one-line verdict of `lib/digest_short.py` — first word `OK` or `TUNE IN` — instead of that text, and
+every slot of `digest.times` still writes the full `digest/<date>_<HHMM>.md`, so the detail is on
+disk, never lost. The keys, all optional and inert by default (`config_parser.DEFAULTS["digest"]`,
+checked by `orch lint`: an unknown or ill-typed key is an error, `quiet` without `max_chars` a
+warning):
+
+| key | meaning |
+|---|---|
+| `digest.max_chars` | the phone message's ceiling; `0` (the default) keeps today's full digest |
+| `digest.quiet` | `true`: send only at the heartbeats, `false`: the short message at every slot |
+| `digest.heartbeat` | the slots that send it, default `["08:00", "20:00"]` (a slot `times` does not name still fires) |
+| `digest.alert_glob`, `digest.judge_glob`, `digest.scorecard_file`, `digest.scorecard_column` | what the verdict reads |
+
+A `TUNE IN` goes out at once — evaluated at most once per 120 s of engine tick — when the sha1 of its
+sorted reason ids differs from the last one sent (`state/digest.json` `_tunein_sig`); the same
+signature again is sent only at the next heartbeat, and an `OK` clears it. After a heartbeat the
+judge's `## TLDR` block (3 lines, `digest.judge_glob`) is a second message, once per newer report
+(`_tldr_mtime`). Every message is at most `max_chars` characters (cut with `…`) and scrubbed, an
+ordinary chat message, never a page. **Silence between heartbeats means nothing needs you.**
+
 ## 5. The panel tier — class P (drop B) — `lib/panel.py`
 
 **Class P: new constructs, frozen schema or vocabulary changes and ADRs.** They are
@@ -902,8 +923,12 @@ three.
 - **orch's own writes are not a row's change.** The engine rewrites `phases.yaml` while rows run (a rest, a round
   recorded, a loop counted). `protected.note_write` records the sha orch wrote (`state/protected_writes.json`,
   latest per path); the close check does not charge an uncommitted protected path whose content is exactly that
-  sha, and only for `protected.ORCH_WRITTEN` (`phases.yaml`): a forged entry for any other path is ignored. A
-  later edit, or a restored older version, is charged as before.
+  sha, and only for `protected.ORCH_WRITTEN` (`phases.yaml`) and the rig's `guard.machine_written` files: a forged
+  entry for any other path is ignored. A later edit, or a restored older version, is charged as before. The rig's
+  own tools (a merge queue's ledger) record theirs with `orch guard note <path>` (`protected.note_cli`), refused
+  for an unlisted or missing path and inside every session (environment or ancestry, §8), so a row never clears
+  its own write. Known limit: the note records the file as it stands, so a row's edit made before a machine's
+  append and note is cleared with it; the tool notes right after its own write.
 
 **Commands** (`orch phase …`; open, rest, close and approve refuse inside any session by ancestry, §8):
 
