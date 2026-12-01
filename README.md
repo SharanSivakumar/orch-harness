@@ -20,13 +20,23 @@ already use.
 
 ![orch monitor](docs/images/monitor.png)
 
+> **2.1.0** adds a boxed full-terminal monitor, a short and quiet phone digest,
+> mail between sessions, lane priority, ordered lease queues, executor readiness,
+> session isolation and a few guard and engine refinements. See
+> [`CHANGELOG.md`](CHANGELOG.md). The previous release stays available on branch
+> [`legacy/v2.0`](https://github.com/SharanSivakumar/orch-harness/tree/legacy/v2.0)
+> and tag `v2.0.0`.
+
 ---
 
 ## What it looks like
 
-The screenshot above is `orch monitor`: a one-second, read-only glance at a whole
-rig — what is running, which lane heads are next, what needs you, and what is
-holding progress.
+The screenshot above is `orch monitor` (as of 2.0; 2.1 redraws it as boxed panels
+that fill the terminal): a one-second, read-only glance at a whole rig — running
+rows with lane, state, executor, model, uptime, idle time, attempt and leases,
+what needs you, what is holding progress, phases, the schedule, mail and the
+configured sessions. Name sessions under a `monitor:` block in `orch.yaml`;
+without one the SESSIONS panel says none are configured.
 
 `orch dashboard` — the default compact view. It adapts to short terminals and
 keeps every lane visible; `focused` and `full` expand the ladders.
@@ -251,6 +261,7 @@ orch start [lanes…] | disable <lanes…> | day | night
 orch pause [lane] | resume [lane] | stop [lane] | unstop
 orch status [full] · orch json · orch dashboard [current|focused|full] · orch monitor · orch attach
 orch report [--round R] [--json]
+orch mail send|wait|read|inbox|register …
 orch engine status|stop|log|tick | migrate [--apply …]
 ```
 
@@ -261,6 +272,7 @@ orch assign <id> <executor|default> | assignments [all] | approve <id> | dispatc
 orch done <id> "…" | blocked <id> "…" | escalate <id> "…" | verdict <session> <V> "…"
 orch reset <id> | adopt <id> | prompt <id>… | --all-pending | closecheck <id>
 orch rearm <id> "reason" | rearm round-start <tag> "reason"
+orch handover <id> "reason"
 orch row add <lane> "<queue line>" "why" | row diff | row sync ["why"]
 ```
 
@@ -277,7 +289,7 @@ orch gd next [--reserve "title"] | index | digest | show <id> | grep <re> | set-
 ```text
 orch hold <id> <res>[,<res>…] -- <cmd…>   orch lease acquire|release <res> <owner>
 orch commit <id|plan:TAG> -m "msg" -- <paths…>
-orch guard status|allowlist|protected|force-release
+orch guard status|allowlist|protected|force-release|note <path>
 orch longrun [--venv <dir>] <log> -- <cmd…>   orch venvcheck <venv>
 ```
 
@@ -292,7 +304,7 @@ orch executor status | fallback <X> [--dry-run] | restore <X> ["why"]
 orch spend run --provider P --est USD [--row id] -- <cmd…>
 orch spend status|ledger|caps [approve]|answer <id> A|B
 orch phase open|rest|close <P> … | status | approve | off
-orch digest [--send] [--since <epoch>]
+orch digest [--send] [--since <epoch>]       (short and quiet modes: digest.max_chars, digest.quiet)
 orch bot start|stop|status|test|doctor|poll   orch notify "T" "B"
 ```
 
@@ -357,6 +369,7 @@ agent should ask you) is [`templates/setup/questions.yaml`](templates/setup/ques
 | `orch preflight --review` | a plan-review session before a round starts |
 | Steward lane | resolves halts/gates/rest states through logged, revertable actions; walls go to an inbox |
 | `orch digest` | a twice-daily summary of what happened, acts with their undo, inbox and spend |
+| short digest (`digest.max_chars`, `digest.quiet`) | one phone line, `OK` or `TUNE IN`; the full digest still lands on disk; silence between heartbeats means nothing needs you |
 | `orch service install` | systemd user units + a dead-man timer: reboot survival and one page after two failed restarts |
 | executor health | fast-death breaker, probes, remedies and auth-prompt detection per CLI |
 | spend governor | paid commands reserved against Owner-approved caps; over a cap the row waits and you get one page |
@@ -364,6 +377,45 @@ agent should ask you) is [`templates/setup/questions.yaml`](templates/setup/ques
 | course loops | a negative judge verdict triggers a review → replan, within the phase's caps |
 
 None of them are on by default; each needs an explicit `orch.yaml` switch.
+
+## Mail between sessions
+
+Sessions used to tell each other things by typing into tmux panes. A paste lands
+mid-turn, is lost when the pane is busy, and costs the recipient context on every
+later turn. `orch mail` replaces that with one-line messages stored by file:
+
+```bash
+orch mail send lead --from row7 --kind ready --ref plans/row7/NOTES.md "row 7 is ready for review"
+orch mail wait lead --kind ready,question        # run in the background; blocks at no token cost
+orch mail read lead                              # print unread mail and mark it read
+orch mail inbox                                  # unread counts per recipient
+```
+
+A message is one line plus an optional `ref` path the recipient reads only if it
+needs to. `--ring` types a one-line doorbell into the recipient's pane when no
+`wait` of theirs is live; it never types the message itself. The store lives in
+`<instance>/state/mail/`.
+
+A long row can also end its own session on purpose: `orch handover <id> "why"`
+makes the engine close the window and requeue the row for a fresh session
+(attempt + 1, uncharged, no retier), with the plan's state file named in the next
+work order. It is refused unless `handover.max` is above zero.
+
+## Scheduling and sessions (2.1)
+
+| Key | What it does |
+|---|---|
+| `scheduler.lane_priority: [A, B]` | listed lanes dispatch first, and their rows queue ahead of other waiters for a lease; waiters of one class are served in order |
+| round `idle:` / `blocked:` | per-round overrides of the rig's nudge policy and of what a blocked row does (`halt` or `park`) |
+| `executors.paste_kick`, `executors.paste_ready` | a TUI that takes its prompt as a paste starts plain and gets the kick once its ready marker shows |
+| `executors.kill_by_pid` | executors whose processes detach are stopped by pid when the row ends |
+| `project.tmux_socket` | run the rig on its own named tmux server; launched sessions cannot reach it through an inherited `$TMUX` |
+| `guard.machine_written` | protected files the rig's own tools write; record them with `orch guard note <path>` (refused inside any session) |
+| `executors.limit_resume_secs`, `executors.limit_resume_jitter_secs` | how often a rate-limited session is nudged, with a per-session offset so they do not resume together |
+
+A row is dispatched only to an executor that can run it: an adapter may ship a
+readiness probe (`lib/ready.py`), and an executor that fails it is skipped rather
+than started and left to die.
 
 ## Tiers, flavors and presets
 
@@ -425,7 +477,7 @@ prove a test cannot reach a real rig's server.
 | [`docs/SETUP_AGENT_GUIDE.md`](docs/SETUP_AGENT_GUIDE.md) | set up a new rig with the Owner's answers |
 | [`docs/PLANNING_AGENT_GUIDE.md`](docs/PLANNING_AGENT_GUIDE.md) | the contract for planning rows and rounds |
 | [`docs/COURSE_LOOP.md`](docs/COURSE_LOOP.md) | correct course mid-round |
-| [`docs/MIGRATION.md`](docs/MIGRATION.md) | move an existing v1 rig to the engine model |
+| [`docs/MIGRATION.md`](docs/MIGRATION.md) | move an existing v1 rig to the engine model (the 2.0 release stays on `legacy/v2.0`) |
 | [`docs/V2_DESIGN.md`](docs/V2_DESIGN.md) | why the engine, claims and review work this way |
 | [`docs/V3_DESIGN.md`](docs/V3_DESIGN.md) | autonomy, Steward, spend, phases, course loops, drills |
 | [`CHANGELOG.md`](CHANGELOG.md) | what changed in each release |
