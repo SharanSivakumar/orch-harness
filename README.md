@@ -7,81 +7,50 @@ tmux window, each claim verified before anything that depends on it starts.**
 [![release](https://img.shields.io/github/v/release/SharanSivakumar/orch-harness)](https://github.com/SharanSivakumar/orch-harness/releases)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`orch-harness` is a repo-agnostic orchestration rig for long-running agent work.
-A project brings an `orch.yaml`, queue files and plans; this repository supplies
-the engine. Rows are the unit of work: an id, its dependencies, a plan path and
-an executor. The engine dispatches ready rows into named tmux windows, watches
-them, checks their close claims, gets independent review where configured, and
-only then lets dependents run.
+A repo-agnostic orchestration rig for long-running agent work. A project brings
+an `orch.yaml`, queue files and plans; this repository supplies the engine. Rows
+are the unit of work — an id, its dependencies, a plan path, an executor. The
+engine dispatches ready rows into named tmux windows, judges their close claims,
+gets independent review where configured, and only then lets dependents run.
 
-It is deliberately **not** a chat UI, a prompt library, or a hosted service. It
-is the scheduler, the guard rails and the paper trail around the agent CLIs you
-already use.
+It is deliberately not a chat UI, a prompt library or a hosted service: it is the
+scheduler, guard rails and paper trail around the agent CLIs you already use.
 
 ![orch monitor](docs/images/monitor.png)
 
-> **2.1.0** adds a boxed full-terminal monitor, a short and quiet phone digest,
-> mail between sessions, lane priority, ordered lease queues, executor readiness,
-> session isolation and a few guard and engine refinements. See
-> [`CHANGELOG.md`](CHANGELOG.md). The previous release stays available on branch
-> [`legacy/v2.0`](https://github.com/SharanSivakumar/orch-harness/tree/legacy/v2.0)
-> and tag `v2.0.0`.
-
----
+Current release **2.1.0** ([CHANGELOG](CHANGELOG.md)); 2.0 stays on
+[`legacy/v2.0`](https://github.com/SharanSivakumar/orch-harness/tree/legacy/v2.0).
 
 ## What it looks like
 
-The screenshot above is `orch monitor` (as of 2.0; 2.1 redraws it as boxed panels
-that fill the terminal): a one-second, read-only glance at a whole rig — running
-rows with lane, state, executor, model, uptime, idle time, attempt and leases,
-what needs you, what is holding progress, phases, the schedule, mail and the
-configured sessions. Name sessions under a `monitor:` block in `orch.yaml`;
-without one the SESSIONS panel says none are configured.
+`orch monitor` — a one-second, read-only glance at a whole rig: running rows
+with lane, executor, model, uptime and leases; what needs you; what is holding
+progress; phases; the schedule; and the sessions named under `monitor:` in
+`orch.yaml`.
 
-`orch dashboard` — the default compact view. It adapts to short terminals and
-keeps every lane visible; `focused` and `full` expand the ladders.
+`orch dashboard` — the compact default view; it adapts to short terminals.
 
 ![orch dashboard](docs/images/dashboard.png)
 
-`orch dashboard focused --lane A` — one lane's full ladder plus a live,
-read-only capture of the running session.
+`orch dashboard focused --lane A` — one lane's ladder plus a live pane capture.
 
 ![orch dashboard focused](docs/images/dashboard-focused.png)
 
-`orch status full` — the same resolved state without a TUI. It is the
-authoritative answer for scripts, the Telegram bot and `orch json`.
+`orch status full` — the same resolved state without a TUI, for scripts and bots.
 
 ![orch status full](docs/images/status.png)
 
-The screenshots come from a four-lane demo rig. `orch init` starts you with one
-lane (`queue_A.tsv`); every additional `queue_<L>.tsv` becomes another lane.
-
----
+The screenshots come from a four-lane demo rig; every `queue_<L>.tsv` is a lane.
 
 ## Why it exists
 
-Running many agents in parallel usually fails in the same four places:
+1. **You cannot see them.** A headless batch says a row "finished"; it does not say the work is true. Here every session is a real tmux window.
+2. **A bare sentinel is not success.** Claims are judged: stop lines, `PROGRESS.md`, acceptance probes, commits and protected paths, plus independent review where policy asks.
+3. **A crash must not take the rig down.** Interrupted sessions are re-dispatched uncharged; dead windows are recorded; breakers stop a broken CLI.
+4. **Halts should not need babysitting.** The optional Steward lane resolves halts, gates and rest states through logged, revertable actions.
 
-1. **You cannot see them.** A headless batch tells you a row "finished"; it does
-   not tell you whether the work is true. Here every session is a real tmux
-   window. `orch attach` and watch any one.
-2. **A bare sentinel is treated as success.** An agent can print `CLOSED` over a
-   failed test. Here a claim is **judged**: stop lines, `PROGRESS.md`, acceptance
-   probes, commits and protected paths are checked, and (by policy) an
-   independent reviewer on a different model re-verifies the claim.
-3. **A crash takes the whole rig down.** Here an interrupted session is detected
-   (boot id, tmux session age) and re-dispatched without being charged; dead
-   windows are recorded; executor breakers stop a broken CLI from burning the
-   whole ladder.
-4. **Someone must babysit every halt.** The optional **Steward lane** turns
-   halts, held gates, waiting manual rows and rest states into incidents it can
-   resolve through engine-checked actions, each logged with its undo. Only the
-   page classes you allow reach your phone.
-
-The engine is one Python process per rig (`tick_seconds`), not one watcher per
-lane. Config edits are picked up live.
-
----
+The engine is one process per rig (`scheduler.tick_seconds`), not one watcher per
+lane; config edits are picked up live.
 
 ## How a row runs
 
@@ -101,71 +70,36 @@ flowchart TD
   A --> N[dependents may start · metric · window reaped]
 ```
 
-A `BLOCKED` claim from a junior row gets an unblocker session (`ub-<id>-<n>`)
-that fixes the *plan*, not the deliverable. After the configured attempts the
-row is retiered once; a further block halts it and pages you. A `ROUTE_A`
-escalation always halts.
+A `BLOCKED` claim from a junior row gets an unblocker session (`ub-<id>-<n>`) that
+fixes the plan, not the deliverable; a further block halts and pages you. A
+`ROUTE_A` escalation always halts.
 
----
+## Install and first rig
 
-## Install
-
-Requirements: `bash`, `tmux` ≥ 3, `python3` ≥ 3.10, `pyyaml`, and `rich` for the
-TUI.
+Requirements: `bash`, `tmux` ≥ 3, `python3` ≥ 3.10, `pyyaml`, `rich` for the TUI.
 
 ```bash
 git clone https://github.com/SharanSivakumar/orch-harness.git ~/orch-harness
 ln -s ~/orch-harness/bin/orch ~/.local/bin/orch
-orch version
-```
-
-Nothing is built and no daemon is installed. The only optional system service is
-`orch service install` (systemd user units) for reboot survival.
-
-Optional first step after cloning: `tests/run_all.sh` stamps `.tested/<commit>`,
-which tells `orch start` this checkout has passed its suites. It is not required
-to try the rig.
-
-Keep instances outside the framework checkout: `orch start` refuses to run from
-a dirty framework tree, so do not `orch init` inside `~/orch-harness`.
-
-## Five-minute start
-
-```bash
 orch init ~/projects/my-rig/ORCH --name "My project" --session myrig
 cd ~/projects/my-rig/ORCH
-
-$EDITOR orch.yaml queue_A.tsv      # a lane, a few rows (see below)
-./orch lint                        # validate before dispatching anything
-./orch start                       # bring the engine up in tmux
+$EDITOR orch.yaml queue_A.tsv      # a lane, a few rows (below)
+./orch lint && ./orch start        # validate, then bring the engine up
 ./orch monitor                     # watch it, read-only (Ctrl-C to leave)
 ```
 
-A fresh instance starts with:
+Nothing is built and no daemon runs; `orch service install` adds systemd user
+units for reboot survival. Keep instances outside the framework checkout —
+`orch start` refuses a dirty framework tree. `tests/run_all.sh` stamps
+`.tested/<commit>` on a clean tree.
 
-```text
-ORCH/
-  orch.yaml            instance config
-  queue_A.tsv          lane A ladder (any queue_<L>.tsv is a lane)
-  orch                 self-locating CLI wrapper (safe to commit)
-  prompts/             per-instance work-order templates (win over the framework's)
-  state/               claims, results, dispatch records, telemetry
-  control/             RUN_<lane>, PAUSE, STOP, GO_<row>, …
-  leases/  unblock/
-```
-
-As it runs, it also grows `archive/`, `rounds/`, `steward/`, `digest/` and
-`reviews/`.
-
-For a guided setup with a human, an agent follows
-[`docs/SETUP_AGENT_GUIDE.md`](docs/SETUP_AGENT_GUIDE.md); for planning the work
-itself, [`docs/PLANNING_AGENT_GUIDE.md`](docs/PLANNING_AGENT_GUIDE.md).
-
----
+For a guided setup, an agent follows
+[`docs/SETUP_AGENT_GUIDE.md`](docs/SETUP_AGENT_GUIDE.md); for planning the work,
+[`docs/PLANNING_AGENT_GUIDE.md`](docs/PLANNING_AGENT_GUIDE.md).
 
 ## The three paths
 
-The most common setup mistake is collapsing these. They are separate on purpose:
+The most common setup mistake is collapsing these:
 
 | Setting | What it is | Example |
 |---|---|---|
@@ -174,10 +108,10 @@ The most common setup mistake is collapsing these. They are separate on purpose:
 | `project.root` | every executor's working directory | `~/projects/app` |
 | `guard.git_repo` | the repo the guard stages and commits into | `~/projects/my-rig` |
 
-`root` and `git_repo` can differ: agents work from the code repository, while
-plan and report commits land in a separate docs repository.
+`root` and `git_repo` can differ: agents work from the code repo while plan and
+report commits land in a docs repo.
 
-## The queue
+## The queue and claims
 
 `queue_<LANE>.tsv`, whitespace-separated, `#` comments:
 
@@ -189,131 +123,48 @@ l1     b0       1     sonnet    PHASE_A/l1/PLAN.md           reviewer=opus  time
 r1     l1,b0    0     opus      PHASE_A/r1/PLAN.md           PHASE_A/l1
 ```
 
-- **deps** — comma-separated row ids (any lane), or `-`. A dep is met when it is
-  **accepted**, never on a bare claim.
-- **gate** — `1` parks the lane before this row until `orch approve <id>` (or the
-  Steward, for `gate_kind=steward`).
-- **plan_path** — relative to the workspace. Its *directory* becomes the row's
-  allowlist automatically.
-- **extras** — tokens with `=` are metadata (`res`, `review`, `reviewer`,
-  `timeout`, `prio`, `accept`, `preflight`, `rearm`, `gate_kind`, `needs`); the
-  rest are extra allowlist paths.
+- **deps** — ids in any lane, or `-`. A dep is met when it is **accepted**, never
+  on a bare claim. Editing rows while the engine runs is safe and intended.
+- **gate** — `1` parks the lane until `orch approve <id>`.
+- **plan_path** — relative to the workspace; its directory becomes the allowlist.
+- **extras** — `res`, `review`, `reviewer`, `timeout`, `prio`, `accept`,
+  `preflight`, `rearm`, `gate_kind`, `needs`; the rest are allowlist paths.
 
-Appending or editing rows while the engine runs is safe and is the intended
-workflow. With `guard.queue_watch: true`, edits made outside `orch row add` are
-reported in the digest unless an operator commits or accepts them.
+A row closes with `orch done <id> "summary"` (or a verdict:
+`--outcome go|nogo|held|fail|infeasible`), `orch blocked <id> "reason"` or
+`orch escalate <id> "why"`; the status file is written only after the close
+checks pass. A close is refused for a `STOP`/`REFUSED` line without a signed
+ruling, a missing or stale `PROGRESS.md`, a placeholder summary, a failing
+acceptance probe, or a change to a protected path. `orch guard allowlist <id>`
+shows what a row may stage; `orch commit <id> -m "…" -- <paths>` stages just that.
 
-## Claims
-
-A row closes with:
-
-```bash
-orch done <id> "one-line summary"              # normal close
-orch done <id> "…" --outcome nogo|held|fail|infeasible   # a verdict row's answer
-orch blocked <id> "precise reason"              # stop; unblock if junior
-orch escalate <id> "why only the Owner can decide this"   # ROUTE_A: halt and page
-```
-
-`orch done` writes `state/<id>.status` only after the close checks pass. A
-session that writes the file itself, or ends with
-`ORCH_CLOSE <id> <VERDICT> — <summary>`, is judged the same way. Unblockers,
-reviewers and plan reviewers use `orch verdict <session> <VERDICT> "…"`.
-
-What can refuse a close:
-
-- a `STOP`, `REFUSED` or `HEADS_UNCHANGED no` line in the row's evidence without
-  a signed ruling in `PROGRESS.md` (`SIGNED_RULING <id>`);
-- missing `PROGRESS.md`, or one written before dispatch;
-- a placeholder summary;
-- a failing acceptance probe (`<plan dir>/ACCEPT.sh` or `accept=<file>`);
-- a change to a protected path (`guard.protected_paths`) since the row's first
-  dispatch.
-
-## The allowlist, derived
-
-For row `id` with plan `PHASE_A/thing/PLAN.md`:
-
-```text
-PHASE_A/thing              the row's own phase folder
-REPORTS/id_                its report-pack prefix
-<guard.shared_paths>       what every closing row touches
-<queue extras>             explicit extra paths
-<phase folder>/ALLOWLIST   one path per line, if present
-```
-
-Check any row with `orch guard allowlist <id>`. `orch commit <id> -m "…" -- <paths>`
-stages only those paths; for shared files it stages only the hunks whose changed
-lines name the row id.
-
----
+A row's **flavor** (work order) is independent of its executor: `hard`, `jrdev`,
+`codex`, `manual`. Work orders come from `prompts/` first, then `templates/`.
+Starting points: [`docs/examples/opencode-only.yaml`](docs/examples/opencode-only.yaml),
+[`docs/examples/mixed-tiers.yaml`](docs/examples/mixed-tiers.yaml) and
+`templates/presets/strict/` (`orch init --preset strict`).
 
 ## Commands
 
-The full list is in `orch --help`; grouped by what you are doing:
-
-### Rig
-
 ```text
-orch init [dir] [--preset strict] [--name …] [--session …]
-orch setup questions|apply|defaults|rules|card|check
-orch lint | preflight [--round R|ids|--pending] [--run] [--review]
-orch start [lanes…] | disable <lanes…> | day | night
-orch pause [lane] | resume [lane] | stop [lane] | unstop
-orch status [full] · orch json · orch dashboard [current|focused|full] · orch monitor · orch attach
-orch report [--round R] [--json]
-orch mail send|wait|read|inbox|register …
-orch engine status|stop|log|tick | migrate [--apply …]
+Rig      orch init | setup questions|apply|check | lint | preflight | start | pause | resume | stop
+Surfaces orch status [full] | json | dashboard [current|focused|full] | monitor | attach | report
+Rows     orch assign | assignments | approve | dispatch | reset | adopt | prompt | closecheck
+Claims   orch done | blocked | escalate | verdict | rearm | handover
+Queue    orch row add <lane> "<line>" "why" | row diff | row sync
+Rounds   orch round … | archive … | score | gd next|index|digest|show|set-status|check
+Guard    orch hold | commit | lease acquire|release | guard status|allowlist|protected|note
+Mail     orch mail send|wait|read|inbox|register
+Engine   orch engine status|stop|log|tick | migrate
+Autonomy orch service | steward … | park|unpark | revert | why | executor … | spend … | phase … | digest | bot | notify
 ```
 
-### Rows
-
-```text
-orch assign <id> <executor|default> | assignments [all] | approve <id> | dispatch <id>
-orch done <id> "…" | blocked <id> "…" | escalate <id> "…" | verdict <session> <V> "…"
-orch reset <id> | adopt <id> | prompt <id>… | --all-pending | closecheck <id>
-orch rearm <id> "reason" | rearm round-start <tag> "reason"
-orch handover <id> "reason"
-orch row add <lane> "<queue line>" "why" | row diff | row sync ["why"]
-```
-
-### Rounds and decisions
-
-```text
-orch round new|add-lanes|start|status|close|list|review|archive|score …
-orch archive <lanes…> | --complete        orch score [--show]
-orch gd next [--reserve "title"] | index | digest | show <id> | grep <re> | set-status | check
-```
-
-### Guard and resources
-
-```text
-orch hold <id> <res>[,<res>…] -- <cmd…>   orch lease acquire|release <res> <owner>
-orch commit <id|plan:TAG> -m "msg" -- <paths…>
-orch guard status|allowlist|protected|force-release|note <path>
-orch longrun [--venv <dir>] <log> -- <cmd…>   orch venvcheck <venv>
-```
-
-### Autonomy (all off or neutral by default)
-
-```text
-orch service install|uninstall|status
-orch steward status|incidents|log|inbox [done <k> [LETTER] ["note"]]
-orch steward wake "why" | close <n> "why"
-orch park <id> ["why"] | unpark <id> | revert [<k> [--dry-run]] | why <id>
-orch executor status | fallback <X> [--dry-run] | restore <X> ["why"]
-orch spend run --provider P --est USD [--row id] -- <cmd…>
-orch spend status|ledger|caps [approve]|answer <id> A|B
-orch phase open|rest|close <P> … | status | approve | off
-orch digest [--send] [--since <epoch>]       (short and quiet modes: digest.max_chars, digest.quiet)
-orch bot start|stop|status|test|doctor|poll   orch notify "T" "B"
-```
-
----
+The full list is in `orch --help`.
 
 ## Configuration that matters
 
-`orch.yaml` is re-read when it changes. Defaults are safe: nothing is dispatched
-until a lane has `control/RUN_<lane>` (or `RUN_ALL`).
+`orch.yaml` is re-read when it changes. Nothing is dispatched until a lane has
+`control/RUN_<lane>` (or `RUN_ALL`).
 
 ```yaml
 scheduler:
@@ -321,174 +172,83 @@ scheduler:
   tick_seconds: 15
   max_parallel: 8        # live sessions of every kind
   min_free_mb: 3072      # RAM admission
-  min_free_disk_mb: 0    # disk admission (0 = off)
+  lane_priority: [A, B]  # listed lanes dispatch and win leases first
 
-close:
-  require_progress: true
-  require_commit: false
-  on_fail: redispatch    # redispatch | unblock | halt
-  max_fail: 2
-  stop_lines: true
-  protected: true
-
-review:
-  policy: all            # all | junior | none
-  default_reviewer: sonnet
-  require_different_executor: true
-  on_reject: redispatch
-  max_rejects: 2
-
-executors:
-  default: opus
-  allowed: [opus, sonnet, haiku, opencode, gemini, codex, manual, mock]
-  unblock_executor: sonnet
-  max_unblock_attempts: 2
-  retier_on_max_unblock: opus
-  auto_unblock: [sonnet, gemini, opencode, codex]   # `orch init` default; [] = only unblock explicitly
-  dead_window_policy: retier    # retier | halt
-
+close: {require_progress: true, require_commit: false, on_fail: redispatch, max_fail: 2}
+review: {policy: all, default_reviewer: sonnet, require_different_executor: true}
+executors: {default: opus, unblock_executor: sonnet,
+            auto_unblock: [sonnet, gemini, opencode, codex]}
 guard:
   shared_paths: [DECISIONS.md]
   resources: [git-lock]          # or {name: db, slots: 3, scope: host}
-  protected_paths: []            # what only an operator plan: commit may change
-
-reaper: {closed_grace_secs: 300}
+  protected_paths: []            # only an operator plan: commit may change
 idle: {nudge_after: 1200, max_nudges: 2, block_after: 0}
 ```
 
-Every section — rounds, decisions, goals, telemetry, hooks, phases, the Steward,
-spend, health, service units — is documented in
-[`docs/V3_DESIGN.md`](docs/V3_DESIGN.md). The setup catalogue (the questions an
-agent should ask you) is [`templates/setup/questions.yaml`](templates/setup/questions.yaml).
+Rounds, decisions, goals, telemetry, hooks, phases, Steward, spend, health and
+service units are in [`docs/V3_DESIGN.md`](docs/V3_DESIGN.md); the setup
+catalogue is [`templates/setup/questions.yaml`](templates/setup/questions.yaml).
 
-### Optional autonomy
+### Optional autonomy (off by default)
 
-| Mechanism | What it does |
-|---|---|
-| `review.policy` | an independent reviewer on another executor re-verifies every close |
-| `orch preflight --review` | a plan-review session before a round starts |
-| Steward lane | resolves halts/gates/rest states through logged, revertable actions; walls go to an inbox |
-| `orch digest` | a twice-daily summary of what happened, acts with their undo, inbox and spend |
-| short digest (`digest.max_chars`, `digest.quiet`) | one phone line, `OK` or `TUNE IN`; the full digest still lands on disk; silence between heartbeats means nothing needs you |
-| `orch service install` | systemd user units + a dead-man timer: reboot survival and one page after two failed restarts |
-| executor health | fast-death breaker, probes, remedies and auth-prompt detection per CLI |
-| spend governor | paid commands reserved against Owner-approved caps; over a cap the row waits and you get one page |
-| phases | an Owner-opened phase fence with row/ruling/day/loop caps |
-| course loops | a negative judge verdict triggers a review → replan, within the phase's caps |
-
-None of them are on by default; each needs an explicit `orch.yaml` switch.
+`review.policy` (independent re-verification) · Steward lane (incidents, logged
+undo-able actions, Owner inbox) · `orch digest` (twice-daily; short mode is one
+`OK`/`TUNE IN` line) · `orch service install` (units + dead-man timer) · executor
+health · spend governor · phases (row/ruling/day/loop caps) · course loops.
 
 ## Mail between sessions
 
-Sessions used to tell each other things by typing into tmux panes. A paste lands
-mid-turn, is lost when the pane is busy, and costs the recipient context on every
-later turn. `orch mail` replaces that with one-line messages stored by file:
+Typing into a partner's pane lands mid-turn, is lost when the pane is busy, and
+costs context on every later turn. `orch mail` replaces that with one-line
+messages stored by file:
 
 ```bash
 orch mail send lead --from row7 --kind ready --ref plans/row7/NOTES.md "row 7 is ready for review"
-orch mail wait lead --kind ready,question        # run in the background; blocks at no token cost
+orch mail wait lead --kind ready,question        # background; blocks at no token cost
 orch mail read lead                              # print unread mail and mark it read
 orch mail inbox                                  # unread counts per recipient
 ```
 
-A message is one line plus an optional `ref` path the recipient reads only if it
-needs to. `--ring` types a one-line doorbell into the recipient's pane when no
-`wait` of theirs is live; it never types the message itself. The store lives in
-`<instance>/state/mail/`.
+A message is one line plus an optional `ref` read only if needed. `--ring` types
+a one-line doorbell when no `wait` is live; never the message. The store is
+`<instance>/state/mail/`. `orch handover <id> "why"` requeues a long row into a
+fresh session, naming the plan's state file (`handover.max` must be > 0).
 
-A long row can also end its own session on purpose: `orch handover <id> "why"`
-makes the engine close the window and requeue the row for a fresh session
-(attempt + 1, uncharged, no retier), with the plan's state file named in the next
-work order. It is refused unless `handover.max` is above zero.
+![orch mail](docs/images/mail.png)
 
-## Scheduling and sessions (2.1)
+## When a lane stops
 
-| Key | What it does |
-|---|---|
-| `scheduler.lane_priority: [A, B]` | listed lanes dispatch first, and their rows queue ahead of other waiters for a lease; waiters of one class are served in order |
-| round `idle:` / `blocked:` | per-round overrides of the rig's nudge policy and of what a blocked row does (`halt` or `park`) |
-| `executors.paste_kick`, `executors.paste_ready` | a TUI that takes its prompt as a paste starts plain and gets the kick once its ready marker shows |
-| `executors.kill_by_pid` | executors whose processes detach are stopped by pid when the row ends |
-| `project.tmux_socket` | run the rig on its own named tmux server; launched sessions cannot reach it through an inherited `$TMUX` |
-| `guard.machine_written` | protected files the rig's own tools write; record them with `orch guard note <path>` (refused inside any session) |
-| `executors.limit_resume_secs`, `executors.limit_resume_jitter_secs` | how often a rate-limited session is nudged, with a per-session offset so they do not resume together |
-
-A row is dispatched only to an executor that can run it: an adapter may ship a
-readiness probe (`lib/ready.py`), and an executor that fails it is skipped rather
-than started and left to die.
-
-## Tiers, flavors and presets
-
-A row's **executor** is the program (`opus`, `opencode`, …). Its **flavor** is
-the work order it receives. They are independent: any model can play any role.
-
-| Flavor | Work order | Behaviour |
-|---|---|---|
-| `hard` | `_TEMPLATE_HARD.md` | Full autonomy inside the plan; escalates or blocks with evidence |
-| `jrdev` | `_TEMPLATE_JRDEV.md` | Implements exactly the plan; blocks on any judgment call |
-| `codex` | `_TEMPLATE_CODEX.md` | Precise execution in the Codex CLI |
-| `manual` | `_TEMPLATE_MANUAL.md` | A person does the work; the lane waits |
-
-Work orders come from `prompts/` first, then `templates/`. `{{> part}}` includes
-a shared part; generated orders carry an `orch:generated` marker and are
-re-rendered at every dispatch.
-
-Ready-made setups:
-
-- [`docs/examples/opencode-only.yaml`](docs/examples/opencode-only.yaml) — one
-  CLI, one API key, every row in OpenCode.
-- [`docs/examples/mixed-tiers.yaml`](docs/examples/mixed-tiers.yaml) — a hard
-  Claude tier, cheap junior tiers and independent review.
-- `templates/presets/strict/` — a guarded starting point with doctrine
-  placeholders, a never-open clause and the safety defaults. Copy it with
-  `orch init --preset strict`.
-
-## How a lane stops (and what to do)
-
-| What you see | What it means | What to do |
+| What you see | Meaning | What to do |
 |---|---|---|
 | `RUNNING <id>` | a session this rig dispatched holds the row | `orch attach` and watch |
-| `QUIET <id> · no output for N min` | the session printed nothing past the stall threshold; it may be thinking or may have finished its turn without a claim | look at the pane; warned, never killed |
-| `ORPHAN WINDOW '<id>'` | a window wears the row's name but this rig did not dispatch it — usually a finished session left open across a reset | close it, or `orch adopt <id>` if it is genuinely working |
-| `BLOCKED` / `ROUTE_A` | the row stopped; an unblocker may already own it | `orch why <id>`, then `orch reset <id>` or answer the page |
-| `GATED` | a hard gate waits for `orch approve <id>` | approve, or release it from the Steward's inbox |
+| `QUIET <id>` | no output past the stall threshold | look at the pane; warned, never killed |
+| `ORPHAN WINDOW '<id>'` | the window is not one this rig dispatched | close it, or `orch adopt <id>` |
+| `BLOCKED` / `ROUTE_A` | the row stopped; an unblocker may own it | `orch why <id>`, then reset or answer the page |
+| `GATED` | a hard gate waits | `orch approve <id>` |
 
-`orch status` is authoritative. A halted banner with `engine down` under it is a
+`orch status` is authoritative; a halted banner with `engine down` under it is a
 record of a past halt, not a live alarm.
 
-## Testing
+## Testing and docs
 
 ```bash
 tests/run_all.sh                 # every suite; stamps .tested/<commit> on a clean tree
 tests/test_mock_cycle.sh         # guard, CLI, adapters; no engine
-KEEP=1 tests/test_mock_cycle.sh  # keep the sandbox to inspect
 ```
 
 The suites build throwaway projects with their own git repo and tmux session and
-run only the `mock` executor. They never touch a real rig, a model or the
-network. Every suite runs tmux on a private server, and the isolation drills
-prove a test cannot reach a real rig's server.
-
-## Documentation
+run only the `mock` executor — no model, no network, no real rig.
 
 | Read this | For |
 |---|---|
-| [`AGENTS.md`](AGENTS.md) | the repo's own agent guide: which doc to read for which task |
-| [`docs/SETUP_AGENT_GUIDE.md`](docs/SETUP_AGENT_GUIDE.md) | set up a new rig with the Owner's answers |
+| [`AGENTS.md`](AGENTS.md) | the repo's own agent guide |
+| [`docs/SETUP_AGENT_GUIDE.md`](docs/SETUP_AGENT_GUIDE.md) | set up a rig with the Owner's answers |
 | [`docs/PLANNING_AGENT_GUIDE.md`](docs/PLANNING_AGENT_GUIDE.md) | the contract for planning rows and rounds |
 | [`docs/COURSE_LOOP.md`](docs/COURSE_LOOP.md) | correct course mid-round |
-| [`docs/MIGRATION.md`](docs/MIGRATION.md) | move an existing v1 rig to the engine model (the 2.0 release stays on `legacy/v2.0`) |
-| [`docs/V2_DESIGN.md`](docs/V2_DESIGN.md) | why the engine, claims and review work this way |
-| [`docs/V3_DESIGN.md`](docs/V3_DESIGN.md) | autonomy, Steward, spend, phases, course loops, drills |
+| [`docs/MIGRATION.md`](docs/MIGRATION.md) | move a v1 rig to the engine model |
+| [`docs/V2_DESIGN.md`](docs/V2_DESIGN.md) / [`docs/V3_DESIGN.md`](docs/V3_DESIGN.md) | design, autonomy and drills |
 | [`CHANGELOG.md`](CHANGELOG.md) | what changed in each release |
 
-## Contributing
-
-Mechanism, not doctrine: project-specific rules belong in a preset or an
-instance's `prompts/`, never in `lib/`. Every behaviour change needs a test.
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) and
-[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
-
-## License
-
-MIT — see [`LICENSE`](LICENSE).
+Mechanism, not doctrine: project rules live in a preset or an instance's
+`prompts/`, never in `lib/`. Every behaviour change needs a test — see
+[`CONTRIBUTING.md`](CONTRIBUTING.md). MIT licence, see [`LICENSE`](LICENSE).

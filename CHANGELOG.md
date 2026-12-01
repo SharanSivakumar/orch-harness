@@ -13,7 +13,7 @@ neutral by default; existing `orch.yaml` files load unchanged.
 
 - **Monitor**: a boxed, read-only status view that fills the terminal (running
   rows with lane, state, executor, model, uptime, idle time, attempt and leases;
-  needs-you, held-up, phases, schedule, mail and a SESSIONS panel). No default
+  needs-you, held-up, phases, schedule and a SESSIONS panel). No default
   sessions: without a `monitor:` block the panel says none are configured.
 - **Short digest and quiet mode** (`digest.max_chars`, `digest.quiet`,
   `digest.heartbeat`): a one-line `OK` / `TUNE IN` verdict on the phone, the full
